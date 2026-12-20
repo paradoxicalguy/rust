@@ -3,8 +3,11 @@
 use std::fmt::Debug;
 use std::ops;
 
+use rustc_abi::FIRST_VARIANT;
+use rustc_attr_ir::LangItem;
 use rustc_data_structures::outline;
 use rustc_span::bug;
+use smallvec::SmallVec;
 use thin_vec::ThinVec;
 use tracing::instrument;
 
@@ -56,6 +59,7 @@ impl<'tcx> StatementKind<'tcx> {
             StatementKind::SetDiscriminant { .. } => "SetDiscriminant",
             StatementKind::StorageLive(..) => "StorageLive",
             StatementKind::StorageDead(..) => "StorageDead",
+            StatementKind::StorageAlloc(..) => "StorageAlloc",
             StatementKind::PlaceMention(..) => "PlaceMention",
             StatementKind::AscribeUserType(..) => "AscribeUserType",
             StatementKind::Coverage(..) => "Coverage",
@@ -126,7 +130,7 @@ impl<'tcx> PlaceTy<'tcx> {
         f: FieldIdx,
     ) -> Unnormalized<'tcx, Ty<'tcx>> {
         if let Some(variant_index) = variant_idx {
-            match *self_ty.kind() {
+            match self_ty.kind() {
                 ty::Adt(adt_def, args) if adt_def.is_enum() => {
                     adt_def.variant(variant_index).fields[f].ty(tcx, args)
                 }
@@ -144,8 +148,8 @@ impl<'tcx> PlaceTy<'tcx> {
             }
         } else {
             match self_ty.kind() {
-                ty::Adt(adt_def, args) if !adt_def.is_enum() => {
-                    adt_def.non_enum_variant().fields[f].ty(tcx, *args)
+                ty::Adt(adt_def, args) | ty::View(adt_def, args, _) if !adt_def.is_enum() => {
+                    adt_def.non_enum_variant().fields[f].ty(tcx, args)
                 }
                 ty::Closure(_, args) => Unnormalized::dummy(
                     args.as_closure()
@@ -191,9 +195,20 @@ impl<'tcx> PlaceTy<'tcx> {
     pub fn projection_ty<V: Debug>(
         self,
         tcx: TyCtxt<'tcx>,
-        elem: ProjectionElem<V, Ty<'tcx>>,
+        elem: ProjectionElem<'tcx, V, Ty<'tcx>>,
     ) -> PlaceTy<'tcx> {
-        self.projection_ty_core(tcx, &elem, |_, _, _, ty| ty, |ty| ty)
+        self.projection_ty_core(
+            tcx,
+            &elem,
+            |_, _, _, ty| ty,
+            |ty| ty,
+            |ty, fields| {
+                let ty::Adt(def, args) = ty.kind() else {
+                    bug!("malformed viewed field set: {ty:?}");
+                };
+                Ty::new_view(tcx, def, args, fields)
+            },
+        )
     }
 
     /// `place_ty.projection_ty_core(tcx, elem, |...| { ... })`
@@ -201,13 +216,18 @@ impl<'tcx> PlaceTy<'tcx> {
     /// `Ty` or downcast variant corresponding to that projection.
     /// The `handle_field` callback must map a `FieldIdx` to its `Ty`,
     /// (which should be trivial when `T` = `Ty`).
-    #[instrument(level = "debug", skip(tcx, handle_field, handle_opaque_cast_and_subtype), ret)]
+    #[instrument(
+        level = "debug",
+        skip(tcx, handle_field, handle_opaque_cast_and_subtype, handle_view),
+        ret
+    )]
     pub fn projection_ty_core<V, T>(
         self,
         tcx: TyCtxt<'tcx>,
-        elem: &ProjectionElem<V, T>,
+        elem: &ProjectionElem<'tcx, V, T>,
         mut handle_field: impl FnMut(Ty<'tcx>, Option<VariantIdx>, FieldIdx, T) -> Ty<'tcx>,
         mut handle_opaque_cast_and_subtype: impl FnMut(T) -> Ty<'tcx>,
+        mut handle_view: impl FnMut(Ty<'tcx>, &List<FieldIdx>) -> Ty<'tcx>,
     ) -> PlaceTy<'tcx>
     where
         V: Debug,
@@ -230,13 +250,13 @@ impl<'tcx> PlaceTy<'tcx> {
             ProjectionElem::Subslice { from, to, from_end } => {
                 PlaceTy::from_ty(match self.ty.kind() {
                     ty::Slice(..) => self.ty,
-                    ty::Array(inner, _) if !from_end => Ty::new_array(tcx, *inner, to - from),
+                    ty::Array(inner, _) if !from_end => Ty::new_array(tcx, inner, to - from),
                     ty::Array(inner, size) if from_end => {
                         let size = size
                             .try_to_target_usize(tcx)
                             .expect("expected subslice projection on fixed-size array");
                         let len = size - from - to;
-                        Ty::new_array(tcx, *inner, len)
+                        Ty::new_array(tcx, inner, len)
                     }
                     _ => bug!("cannot subslice non-array type: `{:?}`", self),
                 })
@@ -253,11 +273,26 @@ impl<'tcx> PlaceTy<'tcx> {
             ProjectionElem::UnwrapUnsafeBinder(ty) => {
                 PlaceTy::from_ty(handle_opaque_cast_and_subtype(ty))
             }
+
+            ProjectionElem::Wrap(kind) => PlaceTy::from_ty(kind.wrap_type(tcx, self.ty)),
+
+            ProjectionElem::View(ty) => PlaceTy::from_ty(handle_view(self.ty, ty)),
         }
     }
 }
 
-impl<V, T> ProjectionElem<V, T> {
+impl PlaceWrapperTy {
+    /// Wrap `ty` with the type constructor corresponding to this `WrapperKind`.
+    pub fn wrap_type<'tcx>(self, tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Ty<'tcx> {
+        let lang_item = match self {
+            PlaceWrapperTy::MaybeDangling => LangItem::MaybeDangling,
+        };
+        let adt_def = tcx.adt_def(tcx.require_lang_item(lang_item, DUMMY_SP));
+        Ty::new_adt(tcx, adt_def, tcx.mk_args(&[ty.into()]))
+    }
+}
+
+impl<'tcx, V, T> ProjectionElem<'tcx, V, T> {
     /// Returns `true` if the target of this projection may refer to a different region of memory
     /// than the base.
     pub fn is_indirect(&self) -> bool {
@@ -270,7 +305,9 @@ impl<V, T> ProjectionElem<V, T> {
             | Self::ConstantIndex { .. }
             | Self::Subslice { .. }
             | Self::Downcast(_, _)
-            | Self::UnwrapUnsafeBinder(..) => false,
+            | Self::UnwrapUnsafeBinder(..)
+            | Self::Wrap(_)
+            | Self::View(_) => false,
         }
     }
 
@@ -285,7 +322,9 @@ impl<V, T> ProjectionElem<V, T> {
             | Self::Subslice { .. }
             | Self::Downcast(_, _)
             | Self::UnwrapUnsafeBinder(..)
-            | Self::PhantomDeref => true,
+            | Self::PhantomDeref
+            | Self::Wrap(_)
+            | Self::View(_) => true,
         }
     }
 
@@ -314,11 +353,17 @@ impl<V, T> ProjectionElem<V, T> {
 
             // FIXME(unsafe_binders): Figure this out.
             Self::UnwrapUnsafeBinder(..) => false,
+
+            // FIXME: Figure this out.
+            Self::Wrap(_) => false,
+
+            // FIXME(scrabsha): Figure this out.
+            Self::View(..) => false,
         }
     }
 
     /// Returns the `ProjectionKind` associated to this projection.
-    pub fn kind(self) -> ProjectionKind {
+    pub fn kind(self) -> ProjectionKind<'tcx> {
         self.try_map(|_| Some(()), |_| ()).unwrap()
     }
 
@@ -327,7 +372,7 @@ impl<V, T> ProjectionElem<V, T> {
         self,
         v: impl FnOnce(V) -> Option<V2>,
         t: impl FnOnce(T) -> T2,
-    ) -> Option<ProjectionElem<V2, T2>> {
+    ) -> Option<ProjectionElem<'tcx, V2, T2>> {
         Some(match self {
             ProjectionElem::Deref => ProjectionElem::Deref,
             ProjectionElem::PhantomDeref => bug!("PhantomDeref shouldn't hopefully come here"),
@@ -344,13 +389,15 @@ impl<V, T> ProjectionElem<V, T> {
             ProjectionElem::OpaqueCast(ty) => ProjectionElem::OpaqueCast(t(ty)),
             ProjectionElem::UnwrapUnsafeBinder(ty) => ProjectionElem::UnwrapUnsafeBinder(t(ty)),
             ProjectionElem::Index(val) => ProjectionElem::Index(v(val)?),
+            ProjectionElem::Wrap(kind) => ProjectionElem::Wrap(kind),
+            ProjectionElem::View(fs) => ProjectionElem::View(fs),
         })
     }
 }
 
 /// Alias for projections as they appear in `UserTypeProjection`, where we
 /// need neither the `V` parameter for `Index` nor the `T` for `Field`.
-pub type ProjectionKind = ProjectionElem<(), ()>;
+pub type ProjectionKind<'tcx> = ProjectionElem<'tcx, (), ()>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PlaceRef<'tcx> {
@@ -438,18 +485,41 @@ impl<'tcx> Place<'tcx> {
 
     /// Return a place that projects to a field of the current place.
     ///
-    /// The type of the current place must be an ADT.
+    /// The type of the current place must be a Struct or Union.
     pub fn project_to_field(
         self,
         idx: FieldIdx,
         local_decls: &(impl HasLocalDecls<'tcx> + ?Sized),
         tcx: TyCtxt<'tcx>,
     ) -> Self {
+        assert!(!self.ty(local_decls, tcx).ty.is_enum());
+        self.project_to_variant_field(FIRST_VARIANT, idx, local_decls, tcx)
+    }
+
+    /// Return a place that projects to an field of the current place.
+    ///
+    /// The type of the current place must be an ADT.
+    pub fn project_to_variant_field(
+        self,
+        variant_idx: VariantIdx,
+        field_idx: FieldIdx,
+        local_decls: &(impl HasLocalDecls<'tcx> + ?Sized),
+        tcx: TyCtxt<'tcx>,
+    ) -> Self {
         let ty = self.ty(local_decls, tcx).ty;
         let ty::Adt(adt, args) = ty.kind() else { panic!("projecting to field of non-ADT {ty}") };
-        let field = &adt.non_enum_variant().fields[idx];
-        let field_ty = field.ty(tcx, *args).skip_norm_wip();
-        self.project_deeper(&[ProjectionElem::Field(idx, field_ty)], tcx)
+
+        let variant = adt.variant(variant_idx);
+        let field = &variant.fields[field_idx];
+        let field_ty = field.ty(tcx, args).skip_norm_wip();
+
+        let mut more_projections = SmallVec::<[PlaceElem<'tcx>; 2]>::new();
+        if adt.is_enum() {
+            more_projections.push(ProjectionElem::Downcast(Some(variant.name), variant_idx));
+        };
+        more_projections.push(ProjectionElem::Field(field_idx, field_ty));
+
+        self.project_deeper(&more_projections, tcx)
     }
 
     pub fn ty_from<D>(
@@ -574,7 +644,9 @@ impl<'tcx> PlaceRef<'tcx> {
             | ProjectionElem::Subslice { .. }
             | ProjectionElem::Downcast(_, _)
             | ProjectionElem::OpaqueCast(_)
-            | ProjectionElem::UnwrapUnsafeBinder(_) => None,
+            | ProjectionElem::UnwrapUnsafeBinder(_)
+            | ProjectionElem::Wrap(_)
+            | ProjectionElem::View(_) => None,
         }))
     }
 
@@ -713,7 +785,7 @@ impl<'tcx> Operand<'tcx> {
     /// find as the `func` in a [`TerminatorKind::Call`].
     pub fn const_fn_def(&self) -> Option<(DefId, GenericArgs<'tcx>)> {
         let const_ty = self.constant()?.const_.ty();
-        if let ty::FnDef(def_id, args) = *const_ty.kind() {
+        if let ty::FnDef(def_id, args) = const_ty.kind() {
             Some((def_id, args.no_bound_vars().unwrap()))
         } else {
             None

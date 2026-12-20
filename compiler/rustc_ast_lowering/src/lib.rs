@@ -177,7 +177,7 @@ struct PerOwnerLoweringState<'a, 'hir> {
     trait_map: ItemLocalMap<&'hir [TraitCandidate<'hir>]>,
     delayed_lints: Vec<DelayedLint>,
     /// Collect items that were created by lowering the current owner.
-    children: LocalDefIdMap<hir::MaybeOwner<'hir>>,
+    children: LocalDefIdMap<HirId>,
 
     // -- Transient --
     impl_trait_defs: Vec<hir::GenericParam<'hir>>,
@@ -378,6 +378,7 @@ impl<'a, 'hir> LoweringContext<'a, 'hir> {
                 tcx.sess,
                 tcx.features(),
                 tcx.registered_attr_tools(()),
+                tcx.registered_lint_tools(()),
                 ShouldEmit::ErrorsAndLints { recovery: Recovery::Allowed },
             ),
         }
@@ -772,7 +773,7 @@ fn lower_to_hir(tcx: TyCtxt<'_>, def_id: LocalDefId) -> hir::MaybeOwner<'_> {
         // OR
         // The item existed in the AST, but is not a HIR owner.
         // Fetch the correct information from its parent.
-        return fallback_to_ancestor();
+        return hir::MaybeOwner::NonOwner(fallback_to_ancestor());
     };
 
     fn with_lctx<'hir>(
@@ -940,7 +941,7 @@ impl<'hir> LoweringContext<'_, 'hir> {
         let hir_id = HirId { owner, local_id };
 
         if let Some(def_id) = self.opt_local_def_id(ast_node_id) {
-            self.curr_owner.children.insert(def_id, hir::MaybeOwner::NonOwner(hir_id));
+            self.curr_owner.children.insert(def_id, hir_id);
         }
 
         if let Some(traits) = self.curr_owner.owner.trait_map.get(&ast_node_id) {
@@ -1053,7 +1054,13 @@ impl<'hir> LoweringContext<'_, 'hir> {
         allow_internal_unstable: Option<Arc<[Symbol]>>,
     ) -> Span {
         self.tcx.with_stable_hashing_context(|hcx| {
-            span.mark_with_reason(allow_internal_unstable, reason, span.edition(), hcx)
+            span.mark_with_reason(
+                allow_internal_unstable,
+                reason,
+                self.curr_owner.owner_id().def_id,
+                span.edition(),
+                hcx,
+            )
         })
     }
 
@@ -1311,7 +1318,7 @@ impl<'hir> LoweringContext<'_, 'hir> {
                             args: Default::default(),
                             constraints: &[],
                             parenthesized: hir::GenericArgsParentheses::ReturnTypeNotation,
-                            span: data.span,
+                            span: constraint.ident.span.to(data.span),
                         }
                     } else {
                         let guar = self.emit_bad_parenthesized_trait_in_assoc_ty(data);
@@ -1463,7 +1470,7 @@ impl<'hir> LoweringContext<'_, 'hir> {
                         let ct = self.arena.alloc(ct);
                         return GenericArg::Const(ct.try_as_ambig_ct().unwrap());
                     }
-                    TyKind::GcaMacro(expr) if self.tcx.features().gca() => {
+                    TyKind::Gca(expr) if self.tcx.features().gca() => {
                         let ct = match self.can_lower_expr_to_const_arg_direct(
                             expr,
                             self.direct_const_arg_context_enabled_by_gca_macro(),
@@ -1782,7 +1789,7 @@ impl<'hir> LoweringContext<'_, 'hir> {
                 let fields = self.arena.alloc_slice(fields);
                 hir::TyKind::View(ty, fields)
             }
-            TyKind::GcaMacro(expr) => {
+            TyKind::Gca(expr) => {
                 let e = self.emit_bad_gca_macro(t.span, expr, "type");
                 hir::TyKind::Err(e)
             }
@@ -1954,6 +1961,15 @@ impl<'hir> LoweringContext<'_, 'hir> {
         ))
     }
 
+    fn lower_bodyless_fn_params(&mut self, decl: &FnDecl) -> &'hir [hir::Param<'hir>] {
+        self.arena.alloc_from_iter(
+            decl.inputs
+                .iter()
+                .filter(|param| !param.is_const_param())
+                .map(|param| self.lower_param(param, true)),
+        )
+    }
+
     /// Lowers a function declaration.
     ///
     /// `decl`: the unlowered (AST) function declaration.
@@ -1992,6 +2008,16 @@ impl<'hir> LoweringContext<'_, 'hir> {
         } else {
             decl.inputs.len()
         };
+
+        if splatted.is_some()
+            && let Some(const_param) = decl.inputs.iter().find(|param| param.is_const_param())
+        {
+            self.dcx().span_delayed_bug(
+                const_param.span,
+                "`#[rustc_splat]` with a const param should have been rejected",
+            );
+            splatted = None;
+        }
 
         let inputs = decl.inputs.iter().enumerate().take(input_count);
         // Function argument const params are moved from `inputs` into the function's
@@ -2804,13 +2830,12 @@ impl<'hir> LoweringContext<'_, 'hir> {
         res: Option<Res<NodeId>>,
         context: DirectConstArgContext,
     ) -> Result<(), UnrepresentableConstArgError> {
-        if context.contains(DirectConstArgContext::PATH_ANY) {
-            Ok(())
-        } else if context.contains(DirectConstArgContext::PATH_CONST_CTOR)
-            && matches!(res, Some(Res::Def(DefKind::Ctor(_, CtorKind::Const), _)))
-        {
+        let is_const_ctor = matches!(res, Some(Res::Def(DefKind::Ctor(_, CtorKind::Const), _)));
+        if context.contains(DirectConstArgContext::PATH_CONST_CTOR) && is_const_ctor {
             // FIXME(gca_adts): This check is incomplete. Type-relative paths and other complicating
             // factors make things very difficult - e.g. `<Option<T>>::None`
+            Ok(())
+        } else if context.contains(DirectConstArgContext::PATH_ANY) && !is_const_ctor {
             Ok(())
         } else if context.contains(DirectConstArgContext::PATH_PLAIN_PARAM)
             && qself.is_none()
@@ -2883,7 +2908,7 @@ impl<'hir> LoweringContext<'_, 'hir> {
             ExprKind::ConstBlock(_) if context.contains(DirectConstArgContext::CONST_BLOCK) => {
                 Ok(())
             }
-            ExprKind::GcaMacro(_) if context.contains(DirectConstArgContext::GCA_MACRO) => {
+            ExprKind::Gca(_) if context.contains(DirectConstArgContext::GCA_MACRO) => {
                 // Always report this as able to be represented directly. If it turns out not to be,
                 // `lower_expr_to_const_arg_direct` will report an error.
                 Ok(())
@@ -3064,9 +3089,9 @@ impl<'hir> LoweringContext<'_, 'hir> {
                     span,
                 }
             }
-            ExprKind::GcaMacro(expr) => {
+            ExprKind::Gca(expr) => {
                 // `can_lower_expr_to_const_arg_direct` always returns success upon encountering a
-                // ExprKind::GcaMacro, which effectively forces the expression to be lowered as a
+                // `ExprKind::Gca`, which effectively forces the expression to be lowered as a
                 // direct arg. If it actually turns out to not be possible, emit an error instead.
                 match self.can_lower_expr_to_const_arg_direct(
                     expr,

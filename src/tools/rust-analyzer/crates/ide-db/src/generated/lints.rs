@@ -209,13 +209,6 @@ pub const DEFAULT_LINTS: &[Lint] = &[
         deny_since: None,
     },
     Lint {
-        label: "conflicting_repr_hints",
-        description: r##"conflicts between `#[repr(..)]` hints that were previously accepted and used in practice"##,
-        default_severity: Severity::Error,
-        warn_since: None,
-        deny_since: None,
-    },
-    Lint {
         label: "confusable_idents",
         description: r##"detects visually confusable pairs between identifiers"##,
         default_severity: Severity::Warning,
@@ -372,6 +365,13 @@ pub const DEFAULT_LINTS: &[Lint] = &[
     Lint {
         label: "duplicate_macro_attributes",
         description: r##"duplicated attribute"##,
+        default_severity: Severity::Warning,
+        warn_since: None,
+        deny_since: None,
+    },
+    Lint {
+        label: "duplicate_parameter_names",
+        description: r##"detects duplicate parameter names in functions without bodies"##,
         default_severity: Severity::Warning,
         warn_since: None,
         deny_since: None,
@@ -812,7 +812,7 @@ pub const DEFAULT_LINTS: &[Lint] = &[
     },
     Lint {
         label: "map_unit_fn",
-        description: r##"`Iterator::map` call that discard the iterator's values"##,
+        description: r##"`Iterator::map` call that discards the iterator's values"##,
         default_severity: Severity::Warning,
         warn_since: None,
         deny_since: None,
@@ -1841,7 +1841,7 @@ pub const DEFAULT_LINTS: &[Lint] = &[
     },
     Lint {
         label: "future_incompatible",
-        description: r##"lint group for: internal-eq-trait-method-impls, aarch64-softfloat-neon, ambiguous-associated-items, ambiguous-derive-helpers, ambiguous-glob-imported-traits, ambiguous-glob-imports, ambiguous-import-visibilities, ambiguous-panic-imports, coherence-leak-check, conflicting-repr-hints, const-evaluatable-unchecked, float-literal-f32-fallback, forbidden-lint-groups, ill-formed-attribute-input, invalid-macro-export-arguments, invalid-type-param-default, late-bound-lifetime-arguments, legacy-derive-helpers, macro-expanded-macro-exports-accessed-by-absolute-paths, method-call-on-diverging-infer-var, no-link-attributes, out-of-scope-macro-calls, partial-stack-protector, patterns-in-fns-without-body, proc-macro-derive-resolution-fallback, pub-use-of-private-extern-crate, recursion-depth-exceeding-limit, repr-c-enums-larger-than-int, self-constructor-from-outer-item, semicolon-in-expressions-from-macros, semicolon-in-expressions-from-non-local-macros, uncovered-param-in-projection, uninhabited-static, unstable-imports, unstable-name-collisions, unstable-syntax-pre-expansion, unsupported-calling-conventions, varargs-without-pattern, x86-softfloat-sse"##,
+        description: r##"lint group for: internal-eq-trait-method-impls, aarch64-softfloat-neon, ambiguous-associated-items, ambiguous-derive-helpers, ambiguous-glob-imported-traits, ambiguous-glob-imports, ambiguous-import-visibilities, ambiguous-panic-imports, coherence-leak-check, const-evaluatable-unchecked, float-literal-f32-fallback, forbidden-lint-groups, ill-formed-attribute-input, invalid-macro-export-arguments, invalid-type-param-default, late-bound-lifetime-arguments, legacy-derive-helpers, macro-expanded-macro-exports-accessed-by-absolute-paths, method-call-on-diverging-infer-var, no-link-attributes, out-of-scope-macro-calls, partial-stack-protector, patterns-in-fns-without-body, proc-macro-derive-resolution-fallback, pub-use-of-private-extern-crate, recursion-depth-exceeding-limit, repr-c-enums-larger-than-int, self-constructor-from-outer-item, semicolon-in-expressions-from-macros, semicolon-in-expressions-from-non-local-macros, uncovered-param-in-projection, uninhabited-static, unstable-imports, unstable-name-collisions, unstable-syntax-pre-expansion, unsupported-calling-conventions, varargs-without-pattern, x86-softfloat-sse"##,
         default_severity: Severity::Allow,
         warn_since: None,
         deny_since: None,
@@ -1942,7 +1942,7 @@ pub const DEFAULT_LINT_GROUPS: &[LintGroup] = &[
     LintGroup {
         lint: Lint {
             label: "future_incompatible",
-            description: r##"lint group for: internal-eq-trait-method-impls, aarch64-softfloat-neon, ambiguous-associated-items, ambiguous-derive-helpers, ambiguous-glob-imported-traits, ambiguous-glob-imports, ambiguous-import-visibilities, ambiguous-panic-imports, coherence-leak-check, conflicting-repr-hints, const-evaluatable-unchecked, float-literal-f32-fallback, forbidden-lint-groups, ill-formed-attribute-input, invalid-macro-export-arguments, invalid-type-param-default, late-bound-lifetime-arguments, legacy-derive-helpers, macro-expanded-macro-exports-accessed-by-absolute-paths, method-call-on-diverging-infer-var, no-link-attributes, out-of-scope-macro-calls, partial-stack-protector, patterns-in-fns-without-body, proc-macro-derive-resolution-fallback, pub-use-of-private-extern-crate, recursion-depth-exceeding-limit, repr-c-enums-larger-than-int, self-constructor-from-outer-item, semicolon-in-expressions-from-macros, semicolon-in-expressions-from-non-local-macros, uncovered-param-in-projection, uninhabited-static, unstable-imports, unstable-name-collisions, unstable-syntax-pre-expansion, unsupported-calling-conventions, varargs-without-pattern, x86-softfloat-sse"##,
+            description: r##"lint group for: internal-eq-trait-method-impls, aarch64-softfloat-neon, ambiguous-associated-items, ambiguous-derive-helpers, ambiguous-glob-imported-traits, ambiguous-glob-imports, ambiguous-import-visibilities, ambiguous-panic-imports, coherence-leak-check, const-evaluatable-unchecked, float-literal-f32-fallback, forbidden-lint-groups, ill-formed-attribute-input, invalid-macro-export-arguments, invalid-type-param-default, late-bound-lifetime-arguments, legacy-derive-helpers, macro-expanded-macro-exports-accessed-by-absolute-paths, method-call-on-diverging-infer-var, no-link-attributes, out-of-scope-macro-calls, partial-stack-protector, patterns-in-fns-without-body, proc-macro-derive-resolution-fallback, pub-use-of-private-extern-crate, recursion-depth-exceeding-limit, repr-c-enums-larger-than-int, self-constructor-from-outer-item, semicolon-in-expressions-from-macros, semicolon-in-expressions-from-non-local-macros, uncovered-param-in-projection, uninhabited-static, unstable-imports, unstable-name-collisions, unstable-syntax-pre-expansion, unsupported-calling-conventions, varargs-without-pattern, x86-softfloat-sse"##,
             default_severity: Severity::Allow,
             warn_since: None,
             deny_since: None,
@@ -1957,7 +1957,6 @@ pub const DEFAULT_LINT_GROUPS: &[LintGroup] = &[
             "ambiguous_import_visibilities",
             "ambiguous_panic_imports",
             "coherence_leak_check",
-            "conflicting_repr_hints",
             "const_evaluatable_unchecked",
             "float_literal_f32_fallback",
             "forbidden_lint_groups",
@@ -2669,22 +2668,6 @@ The tracking issue for this feature is: [#130338]
         deny_since: None,
     },
     Lint {
-        label: "acceptfilter",
-        description: r##"# `acceptfilter`
-
-
-
-The tracking issue for this feature is: [#121891]
-
-[#121891]: https://github.com/rust-lang/rust/issues/121891
-
-------------------------
-"##,
-        default_severity: Severity::Allow,
-        warn_since: None,
-        deny_since: None,
-    },
-    Lint {
         label: "addr_parse_ascii",
         description: r##"# `addr_parse_ascii`
 
@@ -3186,6 +3169,22 @@ fn main() {
         deny_since: None,
     },
     Lint {
+        label: "arc_is_unique",
+        description: r##"# `arc_is_unique`
+
+
+
+The tracking issue for this feature is: [#138938]
+
+[#138938]: https://github.com/rust-lang/rust/issues/138938
+
+------------------------
+"##,
+        default_severity: Severity::Allow,
+        warn_since: None,
+        deny_since: None,
+    },
+    Lint {
         label: "arc_raw_get_strong",
         description: r##"# `arc_raw_get_strong`
 
@@ -3615,6 +3614,38 @@ unsafe {
 ```
 
 The output operands are assigned before the label blocks are executed.
+"##,
+        default_severity: Severity::Allow,
+        warn_since: None,
+        deny_since: None,
+    },
+    Lint {
+        label: "asm_nonnull_inputs",
+        description: r##"# `asm_nonnull_inputs`
+
+The tracking issue for this feature is: [#166132]
+
+[#166132]: https://github.com/rust-lang/rust/issues/166132
+
+------------------------
+
+This feature allows thin `NonNull` pointers to be used as input
+operands in inline assembly.
+
+Example:
+```rust,ignore (partial-example, x86-only)
+let mut x = 1;
+let p = core::ptr::NonNull::from_mut(&mut x);
+
+unsafe {
+    core::arch::asm!(
+        "mov dword ptr [{}], 2",
+        in(reg) p,
+    )
+};
+
+assert_eq!(x, 2);
+```
 "##,
         default_severity: Severity::Allow,
         warn_since: None,
@@ -4226,22 +4257,6 @@ This feature has no tracking issue, and is therefore likely internal to the comp
         deny_since: None,
     },
     Lint {
-        label: "box_into_boxed_slice",
-        description: r##"# `box_into_boxed_slice`
-
-
-
-The tracking issue for this feature is: [#71582]
-
-[#71582]: https://github.com/rust-lang/rust/issues/71582
-
-------------------------
-"##,
-        default_severity: Severity::Allow,
-        warn_since: None,
-        deny_since: None,
-    },
-    Lint {
         label: "box_into_inner",
         description: r##"# `box_into_inner`
 
@@ -4524,22 +4539,6 @@ The tracking issue for this feature is: [#69941]
         deny_since: None,
     },
     Lint {
-        label: "case_ignorable",
-        description: r##"# `case_ignorable`
-
-
-
-The tracking issue for this feature is: [#154848]
-
-[#154848]: https://github.com/rust-lang/rust/issues/154848
-
-------------------------
-"##,
-        default_severity: Severity::Allow,
-        warn_since: None,
-        deny_since: None,
-    },
-    Lint {
         label: "casefold",
         description: r##"# `casefold`
 
@@ -4612,6 +4611,20 @@ The tracking issue for this feature is: [#69099]
 The tracking issue for this feature is: [#64797]
 
 [#64797]: https://github.com/rust-lang/rust/issues/64797
+
+------------------------
+"##,
+        default_severity: Severity::Allow,
+        warn_since: None,
+        deny_since: None,
+    },
+    Lint {
+        label: "cfg_c_types",
+        description: r##"# `cfg_c_types`
+
+Allows `cfg(target_c_int = "...")`.
+
+This feature has no tracking issue, and is therefore likely internal to the compiler, not being intended for general use.
 
 ------------------------
 "##,
@@ -4956,6 +4969,22 @@ extern {
     type Type2;
 }
 ```
+"##,
+        default_severity: Severity::Allow,
+        warn_since: None,
+        deny_since: None,
+    },
+    Lint {
+        label: "char_case",
+        description: r##"# `char_case`
+
+
+
+The tracking issue for this feature is: [#166360]
+
+[#166360]: https://github.com/rust-lang/rust/issues/166360
+
+------------------------
 "##,
         default_severity: Severity::Allow,
         warn_since: None,
@@ -5402,6 +5431,22 @@ The tracking issue for this feature is: [#154023]
 The tracking issue for this feature is: [#87555]
 
 [#87555]: https://github.com/rust-lang/rust/issues/87555
+
+------------------------
+"##,
+        default_severity: Severity::Allow,
+        warn_since: None,
+        deny_since: None,
+    },
+    Lint {
+        label: "const_abort",
+        description: r##"# `const_abort`
+
+
+
+The tracking issue for this feature is: [#166193]
+
+[#166193]: https://github.com/rust-lang/rust/issues/166193
 
 ------------------------
 "##,
@@ -8110,6 +8155,38 @@ The tracking issue for this feature is: [#165108]
         deny_since: None,
     },
     Lint {
+        label: "duration_extractors",
+        description: r##"# `duration_extractors`
+
+
+
+The tracking issue for this feature is: [#165786]
+
+[#165786]: https://github.com/rust-lang/rust/issues/165786
+
+------------------------
+"##,
+        default_severity: Severity::Allow,
+        warn_since: None,
+        deny_since: None,
+    },
+    Lint {
+        label: "duration_extractors_lite",
+        description: r##"# `duration_extractors_lite`
+
+
+
+The tracking issue for this feature is: [#165784]
+
+[#165784]: https://github.com/rust-lang/rust/issues/165784
+
+------------------------
+"##,
+        default_severity: Severity::Allow,
+        warn_since: None,
+        deny_since: None,
+    },
+    Lint {
         label: "duration_integer_division",
         description: r##"# `duration_integer_division`
 
@@ -8532,6 +8609,22 @@ The tracking issue for this feature is: [#164793]
         deny_since: None,
     },
     Lint {
+        label: "extern_item_default_impls",
+        description: r##"# `extern_item_default_impls`
+
+Externally implementable items with default impls
+
+The tracking issue for this feature is: [#125418]
+
+[#125418]: https://github.com/rust-lang/rust/issues/125418
+
+------------------------
+"##,
+        default_severity: Severity::Allow,
+        warn_since: None,
+        deny_since: None,
+    },
+    Lint {
         label: "extern_item_impls",
         description: r##"# `extern_item_impls`
 
@@ -8826,14 +8919,14 @@ The tracking issue for this feature is: [#130804]
         deny_since: None,
     },
     Lint {
-        label: "final_associated_functions",
-        description: r##"# `final_associated_functions`
+        label: "file_nonblocking",
+        description: r##"# `file_nonblocking`
 
-Allows marking trait functions as `final` to prevent overriding impls
 
-The tracking issue for this feature is: [#131179]
 
-[#131179]: https://github.com/rust-lang/rust/issues/131179
+The tracking issue for this feature is: [#166775]
+
+[#166775]: https://github.com/rust-lang/rust/issues/166775
 
 ------------------------
 "##,
@@ -8842,14 +8935,14 @@ The tracking issue for this feature is: [#131179]
         deny_since: None,
     },
     Lint {
-        label: "float_bits_const",
-        description: r##"# `float_bits_const`
+        label: "final_associated_functions",
+        description: r##"# `final_associated_functions`
 
+Allows marking trait functions as `final` to prevent overriding impls
 
+The tracking issue for this feature is: [#131179]
 
-The tracking issue for this feature is: [#151073]
-
-[#151073]: https://github.com/rust-lang/rust/issues/151073
+[#131179]: https://github.com/rust-lang/rust/issues/131179
 
 ------------------------
 "##,
@@ -8898,6 +8991,22 @@ The tracking issue for this feature is: [#136321]
 The tracking issue for this feature is: [#152466]
 
 [#152466]: https://github.com/rust-lang/rust/issues/152466
+
+------------------------
+"##,
+        default_severity: Severity::Allow,
+        warn_since: None,
+        deny_since: None,
+    },
+    Lint {
+        label: "float_exponent_methods",
+        description: r##"# `float_exponent_methods`
+
+
+
+The tracking issue for this feature is: [#163184]
+
+[#163184]: https://github.com/rust-lang/rust/issues/163184
 
 ------------------------
 "##,
@@ -10557,22 +10666,6 @@ The tracking issue for this feature is: [#157081]
         deny_since: None,
     },
     Lint {
-        label: "int_from_ascii",
-        description: r##"# `int_from_ascii`
-
-
-
-The tracking issue for this feature is: [#134821]
-
-[#134821]: https://github.com/rust-lang/rust/issues/134821
-
-------------------------
-"##,
-        default_severity: Severity::Allow,
-        warn_since: None,
-        deny_since: None,
-    },
-    Lint {
         label: "int_roundings",
         description: r##"# `int_roundings`
 
@@ -10657,6 +10750,20 @@ The tracking issue for this feature is: [#154330]
         description: r##"# `internal_output_capture`
 
 This feature is internal to the Rust compiler and is not intended for general use.
+
+------------------------
+"##,
+        default_severity: Severity::Allow,
+        warn_since: None,
+        deny_since: None,
+    },
+    Lint {
+        label: "internal_reserve_pin_static_allocator",
+        description: r##"# `internal_reserve_pin_static_allocator`
+
+
+
+This feature has no tracking issue, and is therefore likely internal to the compiler, not being intended for general use.
 
 ------------------------
 "##,
@@ -11006,6 +11113,22 @@ The tracking issue for this feature is: [#139166]
 The tracking issue for this feature is: [#101288]
 
 [#101288]: https://github.com/rust-lang/rust/issues/101288
+
+------------------------
+"##,
+        default_severity: Severity::Allow,
+        warn_since: None,
+        deny_since: None,
+    },
+    Lint {
+        label: "is_ok_err_or",
+        description: r##"# `is_ok_err_or`
+
+
+
+The tracking issue for this feature is: [#166740]
+
+[#166740]: https://github.com/rust-lang/rust/issues/166740
 
 ------------------------
 "##,
@@ -11592,6 +11715,42 @@ The tracking issue for this feature is: [#114135]
 [#114135]: https://github.com/rust-lang/rust/issues/114135
 
 ------------------------
+"##,
+        default_severity: Severity::Allow,
+        warn_since: None,
+        deny_since: None,
+    },
+    Lint {
+        label: "lint_c_buffer_length",
+        description: r##"# `lint_c_buffer_length`
+
+The tracking issue for this feature is: [#162563](https://github.com/rust-lang/rust/issues/162563)
+
+------------------------
+
+The `lint_c_buffer_length` feature allows the
+`#[lint::c_buffer_length(pointer, length)]` attribute on functions and
+foreign function declarations. The two arguments name distinct parameters of
+the function: a raw pointer to a buffer and an integer length.
+
+Using this attribute also requires enabling `register_tool` and registering the
+`lint` tool namespace.
+
+```rust
+#![feature(lint_c_buffer_length, register_tool)]
+#![register_tool(lint)]
+
+unsafe extern "C" {
+    #[lint::c_buffer_length(buffer, length)]
+    pub fn write(fd: i32, buffer: *const u8, length: usize) -> isize;
+}
+```
+
+This is for a future lint described in [#148664](https://github.com/rust-lang/rust/issues/148664).
+The attribute currently validates the parameter names and types, but does not
+check calls to the annotated function.
+
+<!-- FIXME(JohnTitor): describe more once a lint is implemented. -->
 "##,
         default_severity: Severity::Allow,
         warn_since: None,
@@ -12910,22 +13069,6 @@ This feature has no tracking issue, and is therefore likely internal to the comp
         deny_since: None,
     },
     Lint {
-        label: "nonzero_ops",
-        description: r##"# `nonzero_ops`
-
-
-
-The tracking issue for this feature is: [#84186]
-
-[#84186]: https://github.com/rust-lang/rust/issues/84186
-
-------------------------
-"##,
-        default_severity: Severity::Allow,
-        warn_since: None,
-        deny_since: None,
-    },
-    Lint {
         label: "nonzero_strict_ops",
         description: r##"# `nonzero_strict_ops`
 
@@ -13223,6 +13366,22 @@ The tracking issue for this feature is: [#69780]
 The tracking issue for this feature is: [#143674]
 
 [#143674]: https://github.com/rust-lang/rust/issues/143674
+
+------------------------
+"##,
+        default_severity: Severity::Allow,
+        warn_since: None,
+        deny_since: None,
+    },
+    Lint {
+        label: "open_options_nofollow",
+        description: r##"# `open_options_nofollow`
+
+
+
+The tracking issue for this feature is: [#166352]
+
+[#166352]: https://github.com/rust-lang/rust/issues/166352
 
 ------------------------
 "##,
@@ -14276,6 +14435,22 @@ The tracking issue for this feature is: [#130703]
 The tracking issue for this feature is: [#137300]
 
 [#137300]: https://github.com/rust-lang/rust/issues/137300
+
+------------------------
+"##,
+        default_severity: Severity::Allow,
+        warn_since: None,
+        deny_since: None,
+    },
+    Lint {
+        label: "range_intersect",
+        description: r##"# `range_intersect`
+
+
+
+The tracking issue for this feature is: [#165428]
+
+[#165428]: https://github.com/rust-lang/rust/issues/165428
 
 ------------------------
 "##,
@@ -16256,6 +16431,22 @@ This feature has no tracking issue, and is therefore likely internal to the comp
         deny_since: None,
     },
     Lint {
+        label: "temporary_rescoping",
+        description: r##"# `temporary_rescoping`
+
+
+
+The tracking issue for this feature is: [#167166]
+
+[#167166]: https://github.com/rust-lang/rust/issues/167166
+
+------------------------
+"##,
+        default_severity: Severity::Allow,
+        warn_since: None,
+        deny_since: None,
+    },
+    Lint {
         label: "test",
         description: r##"# `test`
 
@@ -16611,22 +16802,6 @@ The tracking issue for this feature is: [#151199]
 The tracking issue for this feature is: [#149067]
 
 [#149067]: https://github.com/rust-lang/rust/issues/149067
-
-------------------------
-"##,
-        default_severity: Severity::Allow,
-        warn_since: None,
-        deny_since: None,
-    },
-    Lint {
-        label: "titlecase",
-        description: r##"# `titlecase`
-
-
-
-The tracking issue for this feature is: [#153892]
-
-[#153892]: https://github.com/rust-lang/rust/issues/153892
 
 ------------------------
 "##,
@@ -17698,6 +17873,22 @@ The tracking issue for this feature is: [#139324]
         deny_since: None,
     },
     Lint {
+        label: "unix_process_user_group_ids",
+        description: r##"# `unix_process_user_group_ids`
+
+
+
+The tracking issue for this feature is: [#166252]
+
+[#166252]: https://github.com/rust-lang/rust/issues/166252
+
+------------------------
+"##,
+        default_severity: Severity::Allow,
+        warn_since: None,
+        deny_since: None,
+    },
+    Lint {
         label: "unix_send_signal",
         description: r##"# `unix_send_signal`
 
@@ -18126,6 +18317,22 @@ The tracking issue for this feature is: [#148227]
         deny_since: None,
     },
     Lint {
+        label: "vec_repeat",
+        description: r##"# `vec_repeat`
+
+
+
+The tracking issue for this feature is: [#164215]
+
+[#164215]: https://github.com/rust-lang/rust/issues/164215
+
+------------------------
+"##,
+        default_severity: Severity::Allow,
+        warn_since: None,
+        deny_since: None,
+    },
+    Lint {
         label: "vec_split_at_spare",
         description: r##"# `vec_split_at_spare`
 
@@ -18460,14 +18667,12 @@ This feature is internal to the Rust compiler and is not intended for general us
         deny_since: None,
     },
     Lint {
-        label: "windows_unix_domain_sockets",
-        description: r##"# `windows_unix_domain_sockets`
+        label: "with_negative_coherence",
+        description: r##"# `with_negative_coherence`
 
+Use for stable + negative coherence and strict coherence depending on trait's rustc_strict_coherence value.
 
-
-The tracking issue for this feature is: [#150487]
-
-[#150487]: https://github.com/rust-lang/rust/issues/150487
+This feature has no tracking issue, and is therefore likely internal to the compiler, not being intended for general use.
 
 ------------------------
 "##,
@@ -18476,12 +18681,14 @@ The tracking issue for this feature is: [#150487]
         deny_since: None,
     },
     Lint {
-        label: "with_negative_coherence",
-        description: r##"# `with_negative_coherence`
+        label: "word_to_titlecase",
+        description: r##"# `word_to_titlecase`
 
-Use for stable + negative coherence and strict coherence depending on trait's rustc_strict_coherence value.
 
-This feature has no tracking issue, and is therefore likely internal to the compiler, not being intended for general use.
+
+The tracking issue for this feature is: [#166361]
+
+[#166361]: https://github.com/rust-lang/rust/issues/166361
 
 ------------------------
 "##,
@@ -18560,6 +18767,22 @@ Allows use of x86 `AMX` target-feature attributes and intrinsics
 The tracking issue for this feature is: [#126622]
 
 [#126622]: https://github.com/rust-lang/rust/issues/126622
+
+------------------------
+"##,
+        default_severity: Severity::Allow,
+        warn_since: None,
+        deny_since: None,
+    },
+    Lint {
+        label: "x87_f80",
+        description: r##"# `x87_f80`
+
+
+
+The tracking issue for this feature is: [#163982]
+
+[#163982]: https://github.com/rust-lang/rust/issues/163982
 
 ------------------------
 "##,

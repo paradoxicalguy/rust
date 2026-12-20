@@ -96,7 +96,7 @@ pub(crate) enum ReturnLikeStatementKind {
 }
 
 impl IntoDiagArg for ReturnLikeStatementKind {
-    fn into_diag_arg(self, _: &mut Option<std::path::PathBuf>) -> DiagArgValue {
+    fn full_string(self) -> DiagArgValue {
         let kind = match self {
             Self::Return => "return",
             Self::Become => "become",
@@ -1354,10 +1354,12 @@ pub(crate) struct FloatLiteralF32Fallback {
 
 #[derive(Subdiagnostic)]
 #[multipart_suggestion(
-    "parentheses are required to parse this as an expression",
+    "parentheses are required to parse this as {$an} {$op} expression",
     applicability = "machine-applicable"
 )]
 pub(crate) struct ExprParenthesesNeeded {
+    an: &'static str,
+    op: &'static str,
     #[suggestion_part(code = "(")]
     left: Span,
     #[suggestion_part(code = ")")]
@@ -1365,8 +1367,8 @@ pub(crate) struct ExprParenthesesNeeded {
 }
 
 impl ExprParenthesesNeeded {
-    pub(crate) fn surrounding(s: Span) -> Self {
-        ExprParenthesesNeeded { left: s.shrink_to_lo(), right: s.shrink_to_hi() }
+    pub(crate) fn surrounding(s: Span, an: &'static str, op: &'static str) -> Self {
+        ExprParenthesesNeeded { an, op, left: s.shrink_to_lo(), right: s.shrink_to_hi() }
     }
 }
 
@@ -1401,4 +1403,28 @@ pub(crate) struct DelegationInvalidAdtForReturnWrapping {
     #[primary_span]
     pub span: Span,
     pub adt_name: String,
+}
+
+#[derive(Diagnostic)]
+#[diag("field `{$field}` cannot be accessed")]
+pub(crate) struct FieldNotPartOfView<'tcx> {
+    pub(crate) field: Symbol,
+    #[primary_span]
+    pub(crate) span: Span,
+    #[note("this expression has type `{$ty}`, of which only {$fields} can be accessed")]
+    pub(crate) note: Span,
+    pub(crate) ty: Ty<'tcx>,
+    pub(crate) fields: DiagSymbolList,
+}
+
+#[derive(Diagnostic)]
+#[diag("field{$fields_plural} {$fields} cannot be viewed from type `{$ty}`")]
+pub(crate) struct InvalidViewedFieldSet<'tcx> {
+    pub(crate) fields: DiagSymbolList<Ident>,
+    pub(crate) ty: Ty<'tcx>,
+    #[primary_span]
+    pub(crate) span: Span,
+    #[note("this expression has type `{$ty}`, which does not have such field{$fields_plural}")]
+    pub(crate) base_span: Span,
+    pub(crate) fields_plural: &'static str,
 }

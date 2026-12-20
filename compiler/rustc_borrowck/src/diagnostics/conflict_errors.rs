@@ -285,11 +285,12 @@ impl<'diag, 'tcx> MirBorrowckCtxt<'_, 'diag, 'tcx> {
             let place = &self.move_data.move_paths[mpi].place;
             let ty = place.ty(self.body, self.infcx.tcx).ty;
 
-            if self.infcx.param_env.caller_bounds().all_clauses(self.infcx.tcx).iter().any(|c| {
-                c.as_trait_clause().is_some_and(|pred| {
-                    pred.skip_binder().self_ty() == ty && self.infcx.tcx.is_fn_trait(pred.def_id())
-                })
-            }) {
+            if self.infcx.param_env.caller_bounds().trait_clauses(self.infcx.tcx).iter().any(
+                |clause| {
+                    clause.skip_binder().self_ty() == ty
+                        && self.infcx.tcx.is_fn_trait(clause.def_id())
+                },
+            ) {
                 // Suppress the next suggestion since we don't want to put more bounds onto
                 // something that already has `Fn`-like bounds (or is a closure), so we can't
                 // restrict anyways.
@@ -454,7 +455,7 @@ impl<'diag, 'tcx> MirBorrowckCtxt<'_, 'diag, 'tcx> {
                     && let hir::ExprKind::Call(call, args) = parent_expr.kind
                     && let ty::FnDef(def_id, _) = typeck.node_type(call.hir_id).kind()
                 {
-                    (Some(*def_id), args, 0)
+                    (Some(def_id), args, 0)
                 } else {
                     (None, &[][..], 0)
                 };
@@ -493,7 +494,7 @@ impl<'diag, 'tcx> MirBorrowckCtxt<'_, 'diag, 'tcx> {
 
                     // If the moved place is used generically by the callee and a reference to it
                     // would still satisfy any bounds on its type, suggest borrowing.
-                    if let Some(&param) = arg_param
+                    if let Some(param) = arg_param
                         && let hir::Node::Expr(call_expr) = parent
                         && let Some(ref_mutability) = self.suggest_borrow_generic_arg(
                             err,
@@ -679,7 +680,7 @@ impl<'diag, 'tcx> MirBorrowckCtxt<'_, 'diag, 'tcx> {
             // For normal calls, generic arguments are in the callee's type.
             // This diagnostic is only run for `FnDef` callees.
             hir::ExprKind::Call(callee, _)
-                if let &ty::FnDef(_, args) = typeck.node_type(callee.hir_id).kind() =>
+                if let ty::FnDef(_, args) = typeck.node_type(callee.hir_id).kind() =>
             {
                 args.no_bound_vars().unwrap()
             }
@@ -812,9 +813,7 @@ impl<'diag, 'tcx> MirBorrowckCtxt<'_, 'diag, 'tcx> {
             }
             if visited.insert(block) {
                 let data = &self.body.basic_blocks[block];
-                for successor in data.terminator().successors() {
-                    stack.push(successor);
-                }
+                stack.extend(data.terminator.successors());
             }
         }
         false
@@ -1011,7 +1010,7 @@ impl<'diag, 'tcx> MirBorrowckCtxt<'_, 'diag, 'tcx> {
     ) {
         let mut ty = moved_place.ty(self.body, self.infcx.tcx).ty;
         if strip_ref && let ty::Ref(_, inner, _) = ty.kind() {
-            ty = *inner;
+            ty = inner;
         }
         debug!("ty: {:?}, kind: {:?}", ty, ty.kind());
 
@@ -1291,7 +1290,7 @@ impl<'diag, 'tcx> MirBorrowckCtxt<'_, 'diag, 'tcx> {
             // In practice unless there are more than one field with the same type, we'll be
             // suggesting a single field at a type, because we don't aggregate multiple borrow
             // checker errors involving the functional record update syntax into a single one.
-            let field_ty = field.ty(self.infcx.tcx, *args).skip_norm_wip();
+            let field_ty = field.ty(self.infcx.tcx, args).skip_norm_wip();
             let ident = field.ident(self.infcx.tcx);
             if field_ty == ty && fields.iter().all(|field| field.ident.name != ident.name) {
                 // Suggest adding field and cloning it.
@@ -1367,14 +1366,14 @@ impl<'diag, 'tcx> MirBorrowckCtxt<'_, 'diag, 'tcx> {
             && let Some(local_did) = def.did().as_local()
             && def.variants().iter().all(|variant| {
                 variant.fields.iter().all(|field| {
-                    self.implements_clone(field.ty(self.infcx.tcx, *args).skip_norm_wip())
+                    self.implements_clone(field.ty(self.infcx.tcx, args).skip_norm_wip())
                 })
             })
         {
             let ty_span = self.infcx.tcx.def_span(def.did());
             let mut span: MultiSpan = ty_span.into();
             let mut derive_clone = false;
-            self.infcx.tcx.for_each_relevant_impl(
+            self.infcx.tcx.for_each_impl_reject_via_simplified_self_ty(
                 self.infcx.tcx.lang_items().clone_trait().unwrap(),
                 ty,
                 |def_id| {
@@ -1420,7 +1419,7 @@ impl<'diag, 'tcx> MirBorrowckCtxt<'_, 'diag, 'tcx> {
         } else if let ty::Param(param) = ty.kind()
             && let Some(_clone_trait_def) = self.infcx.tcx.lang_items().clone_trait()
             && let generics = self.infcx.tcx.generics_of(self.mir_def_id())
-            && let generic_param = generics.type_param(*param, self.infcx.tcx)
+            && let generic_param = generics.type_param(param, self.infcx.tcx)
             && let param_span = self.infcx.tcx.def_span(generic_param.def_id)
             && if let Some(UseSpans::FnSelfUse { kind, .. }) = use_spans
                 && let CallKind::FnCall { fn_trait_id, self_ty } = kind
@@ -1651,7 +1650,7 @@ impl<'diag, 'tcx> MirBorrowckCtxt<'_, 'diag, 'tcx> {
             .into_iter()
             .map(|err| match err.obligation.predicate.kind().skip_binder() {
                 PredicateKind::Clause(ty::ClauseKind::Trait(predicate)) => {
-                    match *predicate.self_ty().kind() {
+                    match predicate.self_ty().kind() {
                         ty::Param(param_ty) => Ok((
                             generics.type_param(param_ty, tcx),
                             predicate.trait_ref.print_trait_sugared().to_string(),
@@ -4052,7 +4051,7 @@ impl<'diag, 'tcx> MirBorrowckCtxt<'_, 'diag, 'tcx> {
 
     fn explain_deref_coercion(&mut self, loan: &BorrowData<'tcx>, err: &mut Diag<'_>) {
         let tcx = self.infcx.tcx;
-        if let Some(Terminator { kind: TerminatorKind::Call { call_source, fn_span, .. }, .. }) =
+        if let Terminator { kind: TerminatorKind::Call { call_source, fn_span, .. }, .. } =
             &self.body[loan.reserve_location.block].terminator
             && let Some((method_did, method_args)) = mir::find_self_call(
                 tcx,
@@ -4264,7 +4263,11 @@ impl<'diag, 'tcx> MirBorrowckCtxt<'_, 'diag, 'tcx> {
                         ProjectionElem::ConstantIndex { .. }
                         | ProjectionElem::Subslice { .. }
                         | ProjectionElem::Index(_)
-                        | ProjectionElem::UnwrapUnsafeBinder(_) => kind,
+                        | ProjectionElem::UnwrapUnsafeBinder(_)
+                        | ProjectionElem::Wrap(_) => kind,
+
+                        // FIXME(scrabsha):
+                        ProjectionElem::View(_) => unimplemented!(),
                     },
                     place_ty.projection_ty(tcx, elem),
                 )
@@ -4474,7 +4477,7 @@ impl<'diag, 'tcx> MirBorrowckCtxt<'_, 'diag, 'tcx> {
             }
 
             // Check the terminator if we didn't find anything in the statements.
-            let terminator = &self.body[location.block].terminator();
+            let terminator = &self.body[location.block].terminator;
             debug!(
                 "annotate_argument_and_return_for_borrow: target={:?} terminator={:?}",
                 target, terminator

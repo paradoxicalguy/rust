@@ -174,6 +174,12 @@ mod autodiff {
         pub(crate) span: Span,
     }
     #[derive(Diagnostic)]
+    #[diag("expected an identifier for the generated function name")]
+    pub(crate) struct AutoDiffInvalidName {
+        #[primary_span]
+        pub(crate) span: Span,
+    }
+    #[derive(Diagnostic)]
     #[diag("did not recognize Activity: `{$act}`")]
     pub(crate) struct AutoDiffUnknownActivity {
         #[primary_span]
@@ -689,6 +695,26 @@ pub(crate) enum InvalidFormatStringSuggestion {
         replacement: String,
     },
     #[suggestion(
+        "use `:?` to format with `Debug`",
+        code = ":?",
+        style = "verbose",
+        applicability = "machine-applicable"
+    )]
+    UseDebugFormat {
+        #[primary_span]
+        span: Span,
+    },
+    #[suggestion(
+        "remove the conversion, `Display` is used by default",
+        code = "",
+        style = "verbose",
+        applicability = "machine-applicable"
+    )]
+    RemovePythonConversion {
+        #[primary_span]
+        span: Span,
+    },
+    #[suggestion(
         "add a colon before the format specifier",
         code = ":?",
         applicability = "machine-applicable"
@@ -776,6 +802,8 @@ pub(crate) struct FormatUnusedArg {
     )]
     pub(crate) span: Span,
     pub(crate) named: bool,
+    #[context]
+    pub(crate) macro_call: Span,
 }
 
 // Allow the singular form to be a subdiagnostic of the multiple-unused
@@ -805,6 +833,8 @@ pub(crate) struct FormatUnusedArgs {
     pub(crate) fmt: Span,
     #[subdiagnostic]
     pub(crate) unused_labels: Vec<FormatUnusedArg>,
+    #[context]
+    pub(crate) macro_call: Span,
 }
 
 #[derive(Diagnostic)]
@@ -1056,6 +1086,8 @@ pub(crate) struct ExpectedItem<'a> {
     #[primary_span]
     pub span: Span,
     pub token: &'a str,
+    #[note("in this include macro")]
+    pub include: Span,
 }
 
 #[derive(Diagnostic)]

@@ -4,9 +4,8 @@ use std::mem;
 use ast::token::IdentKind;
 use rustc_ast as ast;
 use rustc_ast::ast::*;
-use rustc_ast::token::{self, Delimiter, MetaVarKind, TokenKind};
+use rustc_ast::token::{self, Case, Delimiter, MetaVarKind, TokenKind};
 use rustc_ast::tokenstream::{DelimSpan, TokenStream, TokenTree};
-use rustc_ast::util::case::Case;
 use rustc_ast_pretty::pprust;
 use rustc_errors::codes::*;
 use rustc_errors::{Applicability, PResult, StashKey, msg, struct_span_code_err};
@@ -320,7 +319,7 @@ impl<'a> Parser<'a> {
             if let AllowConstBlockItems::DoesNotMatter = allow_const_block_items {
                 debug!("Parsing a const block item that does not matter: {:?}", self.token.span);
             };
-            ItemKind::ConstBlock(self.parse_const_block_item()?)
+            ItemKind::ConstBlock(self.parse_const_block_item(vis)?)
         } else if let Const::Yes(const_span) = self.parse_constness(case) {
             // CONST ITEM
             self.recover_const_mut(const_span);
@@ -507,12 +506,13 @@ impl<'a> Parser<'a> {
         let span = if is_pub { self.prev_token.span.to(ident_span) } else { ident_span };
         let insert_span = ident_span.shrink_to_lo();
 
-        let ident = if self.token.is_ident()
+        let ident = if let Some(ident) = self.token.non_reserved_ident()
             && (!is_const || self.look_ahead(1, |t| *t == token::OpenParen))
             && self.look_ahead(1, |t| {
                 matches!(t.kind, token::Lt | token::OpenBrace | token::OpenParen)
             }) {
-            self.parse_ident_common(true).unwrap()
+            self.bump(); // ident
+            ident
         } else {
             return Ok(());
         };
@@ -1720,9 +1720,18 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_const_block_item(&mut self) -> PResult<'a, ConstBlockItem> {
+    fn parse_const_block_item(&mut self, vis: &Visibility) -> PResult<'a, ConstBlockItem> {
         self.expect_keyword(exp!(Const))?;
         let const_span = self.prev_token.span;
+        if !matches!(vis.kind, VisibilityKind::Inherited) {
+            let span = vis.span.until(const_span);
+            self.dcx().emit_err(diagnostics::DisallowedVisibility {
+                span,
+                subject: "const block",
+                vis: pprust::vis_to_string(vis).trim_end(),
+                suggest_removal: Some(span),
+            });
+        }
         self.psess.gated_spans.gate(sym::const_block_items, const_span);
         let block = self.parse_block()?;
         Ok(ConstBlockItem { id: DUMMY_NODE_ID, span: const_span.to(block.span), block })
@@ -2702,10 +2711,28 @@ impl<'a> Parser<'a> {
         let vstr = pprust::vis_to_string(vis);
         let vstr = vstr.trim_end();
         if macro_rules {
-            self.dcx().emit_err(diagnostics::MacroRulesVisibility { span: vis.span, vis: vstr });
+            let mut err = self.dcx().create_err(diagnostics::DisallowedVisibility {
+                span: vis.span,
+                vis: vstr,
+                subject: "macro_rules invocation",
+                suggest_removal: None,
+            });
+            err.span_suggestion_verbose(
+                vis.span,
+                "try exporting the macro",
+                "#[macro_export]",
+                Applicability::MaybeIncorrect,
+            );
+            err.emit();
         } else {
-            self.dcx()
-                .emit_err(diagnostics::MacroInvocationVisibility { span: vis.span, vis: vstr });
+            let mut err = self.dcx().create_err(diagnostics::DisallowedVisibility {
+                span: vis.span,
+                vis: vstr,
+                subject: "macro invocation",
+                suggest_removal: Some(vis.span),
+            });
+            err.help(format!("try adjusting the macro to put `{}` inside the invocation", vstr));
+            err.emit();
         }
     }
 
@@ -2789,7 +2816,7 @@ impl<'a> Parser<'a> {
             None
         };
 
-        Ok(TestBinderForall { span, node_id: DUMMY_NODE_ID, generics, body, assert_on_exit })
+        Ok(TestBinderForall { span, generics, body, assert_on_exit })
     }
 
     pub fn parse_test_binder_exists(&mut self) -> PResult<'a, TestBinderExists> {
@@ -2797,7 +2824,7 @@ impl<'a> Parser<'a> {
         self.bump();
         let params = self.parse_generics()?.params;
         let body = self.parse_test_binder_body()?;
-        Ok(TestBinderExists { span, node_id: DUMMY_NODE_ID, params, body })
+        Ok(TestBinderExists { span, params, body })
     }
 
     pub fn parse_test_binder_constraint(&mut self) -> PResult<'a, TestBinderConstraint> {

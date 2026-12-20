@@ -35,7 +35,7 @@ fn cross_crate_inlinable(tcx: TyCtxt<'_>, def_id: LocalDefId) -> bool {
         return true;
     }
 
-    if find_attr!(tcx, def_id, RustcIntrinsic) {
+    if find_attr!(tcx, def_id, RustcIntrinsic { .. }) {
         // Intrinsic fallback bodies are always cross-crate inlineable.
         // To ensure that the MIR inliner doesn't cluelessly try to inline fallback
         // bodies even when the backend would implement something better, we stop
@@ -136,9 +136,12 @@ struct CostChecker<'b, 'tcx> {
 
 impl<'tcx> Visitor<'tcx> for CostChecker<'_, 'tcx> {
     fn visit_statement(&mut self, statement: &Statement<'tcx>, _: Location) {
-        // Don't count StorageLive/StorageDead in the inlining cost.
+        // Don't count storage statements in the inlining cost.
         match statement.kind {
-            StatementKind::StorageLive(_) | StatementKind::StorageDead(_) | StatementKind::Nop => {}
+            StatementKind::StorageAlloc(_)
+            | StatementKind::StorageLive(_)
+            | StatementKind::StorageDead(_)
+            | StatementKind::Nop => {}
             _ => self.statements += 1,
         }
     }
@@ -163,7 +166,7 @@ impl<'tcx> Visitor<'tcx> for CostChecker<'_, 'tcx> {
                 // cross-crate-inlining. Adding a broad exception for all intrinsics benchmarks well
                 // and seems more sustainable than an ever-growing list of intrinsics to ignore.
                 if let Some((fn_def_id, _)) = func.const_fn_def()
-                    && find_attr!(tcx, fn_def_id, RustcIntrinsic)
+                    && find_attr!(tcx, fn_def_id, RustcIntrinsic { .. })
                 {
                     return;
                 }

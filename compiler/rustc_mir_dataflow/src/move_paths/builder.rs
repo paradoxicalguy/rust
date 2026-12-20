@@ -220,6 +220,11 @@ impl<'a, 'tcx, F: Fn(Ty<'tcx>) -> bool> MoveDataBuilder<'a, 'tcx, F> {
                             // FIXME(scrabsha)
                             ty::View(..) => unimplemented!(),
                         },
+
+                        MoveSubPath::Fields(_) => {
+                            // FIXME(scrabsha): what the hell is going on
+                            return;
+                        }
                         MoveSubPath::ConstantIndex(_) => match place_ty.kind() {
                             ty::Slice(_) => {
                                 return;
@@ -227,8 +232,10 @@ impl<'a, 'tcx, F: Fn(Ty<'tcx>) -> bool> MoveDataBuilder<'a, 'tcx, F> {
                             ty::Array(_, _) => (),
                             _ => bug!("Unexpected type {:#?}", place_ty.is_array()),
                         },
-                        MoveSubPath::Downcast(_) => (),
-                        MoveSubPath::UnwrapUnsafeBinder => (),
+
+                        MoveSubPath::Downcast(_)
+                        | MoveSubPath::UnwrapUnsafeBinder
+                        | MoveSubPath::Wrap => (),
                     };
 
                     move_elem
@@ -245,7 +252,7 @@ impl<'a, 'tcx, F: Fn(Ty<'tcx>) -> bool> MoveDataBuilder<'a, 'tcx, F> {
                     );
                     drop(iter); // drop for borrowck
 
-                    let (&elem_ty, len) = match place_ty.kind() {
+                    let (elem_ty, len) = match place_ty.kind() {
                         ty::Array(ty, size) => (
                             ty,
                             size.try_to_target_usize(self.tcx)
@@ -307,7 +314,7 @@ impl<'a, 'tcx, F: Fn(Ty<'tcx>) -> bool> MoveDataBuilder<'a, 'tcx, F> {
     fn add_move_path(
         &mut self,
         base: MovePathIndex,
-        elem: MoveSubPath,
+        elem: MoveSubPath<'tcx>,
         mk_place: impl FnOnce(TyCtxt<'tcx>) -> Place<'tcx>,
     ) -> MovePathIndex {
         let MoveDataBuilder {
@@ -359,7 +366,7 @@ pub(super) fn gather_moves<'tcx>(
         }
 
         builder.loc = Location { block: bb, statement_index: block.statements.len() };
-        builder.gather_terminator(block.terminator());
+        builder.gather_terminator(&block.terminator);
     }
 
     builder.finalize()
@@ -403,7 +410,7 @@ impl<'a, 'tcx, F: Fn(Ty<'tcx>) -> bool> MoveDataBuilder<'a, 'tcx, F> {
             StatementKind::FakeRead((_, place)) => {
                 self.create_move_path(*place);
             }
-            StatementKind::StorageLive(_) => {}
+            StatementKind::StorageAlloc(_) | StatementKind::StorageLive(_) => {}
             StatementKind::StorageDead(local) => {
                 // DerefTemp locals (results of CopyForDeref) don't actually move anything.
                 if !self.body.local_decls[*local].is_deref_temp() {

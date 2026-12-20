@@ -637,16 +637,15 @@ impl<'hir> LoweringContext<'_, 'hir> {
                 let (generics, (decl, fn_args)) = self.lower_generics(generics, itctx, |this| {
                     (
                         // Disallow `impl Trait` in foreign items.
-                        // Parameters are discarded because foreign functions don't have a body
                         this.lower_fn_decl(
                             fdec,
                             i.id,
                             hir_id,
                             FnDeclKind::ExternFn,
                             None,
-                            DiscardParams::Yes,
+                            DiscardParams::No,
                         ),
-                        this.lower_fn_params_to_idents(fdec),
+                        this.lower_bodyless_fn_params(fdec),
                     )
                 });
 
@@ -862,7 +861,7 @@ impl<'hir> LoweringContext<'_, 'hir> {
             AssocItemKind::Fn(Fn { sig, ident, generics, body: None, define_opaque, .. }) => {
                 // FIXME(contracts): Deny contract here since it won't apply to
                 // any impl method or callees.
-                let idents = self.lower_fn_params_to_idents(&sig.decl);
+                let params = self.lower_bodyless_fn_params(&sig.decl);
                 let (generics, sig) = self.lower_method_sig(
                     generics,
                     sig,
@@ -871,8 +870,7 @@ impl<'hir> LoweringContext<'_, 'hir> {
                     FnDeclKind::Trait,
                     sig.header.coroutine_marker,
                     attrs,
-                    // Parameters are discarded for functions without a body
-                    DiscardParams::Yes,
+                    DiscardParams::No,
                 );
                 if define_opaque.is_some() {
                     self.dcx().span_err(
@@ -883,7 +881,7 @@ impl<'hir> LoweringContext<'_, 'hir> {
                 (
                     *ident,
                     generics,
-                    hir::TraitItemKind::Fn(sig, hir::TraitFn::Required(idents)),
+                    hir::TraitItemKind::Fn(sig, hir::TraitFn::Required(params)),
                     false,
                 )
             }
@@ -1253,15 +1251,31 @@ impl<'hir> LoweringContext<'_, 'hir> {
         body_id
     }
 
-    fn lower_param(&mut self, param: &Param) -> hir::Param<'hir> {
+    pub(super) fn lower_param(&mut self, param: &Param, is_bodyless: bool) -> hir::Param<'hir> {
         let hir_id = self.lower_node_id(param.id);
+        let ty_span = self.lower_span(param.ty.span);
+        let span = self.lower_span(param.span);
+
         self.lower_attrs(hir_id, &param.attrs, param.span, AstTarget::Param(param));
-        hir::Param {
-            hir_id,
-            pat: self.lower_pat(&param.pat),
-            ty_span: self.lower_span(param.ty.span),
-            span: self.lower_span(param.span),
-        }
+        let pat = if is_bodyless
+            && !matches!(
+                param.pat.kind,
+                PatKind::Missing | PatKind::Ident(_, _, None) | PatKind::Wild
+            ) {
+            let pat_hir_id = self.lower_node_id(param.pat.id);
+            let guar = self.dcx().span_delayed_bug(
+                param.pat.span,
+                "non-missing/ident/wild param pat must trigger an error",
+            );
+            self.arena.alloc(self.pat_with_node_id_of(
+                &param.pat,
+                hir::PatKind::Err(guar),
+                pat_hir_id,
+            ))
+        } else {
+            self.lower_pat(&param.pat)
+        };
+        hir::Param { hir_id, pat, ty_span, span }
     }
 
     pub(super) fn lower_fn_body(
@@ -1275,9 +1289,8 @@ impl<'hir> LoweringContext<'_, 'hir> {
                 decl.inputs
                     .iter()
                     .filter(|param| !param.is_const_param())
-                    .map(|x| this.lower_param(x)),
+                    .map(|x| this.lower_param(x, false)),
             );
-
             // Optionally lower the fn contract
             if let Some(contract) = contract {
                 (params, this.lower_contract(body, contract))
@@ -1326,7 +1339,8 @@ impl<'hir> LoweringContext<'_, 'hir> {
             // create a fake body so that the entire rest of the compiler doesn't have to deal with
             // this as a special case.
             return self.lower_fn_body(decl, contract, |this| {
-                if find_attr!(attrs, RustcIntrinsic) || this.tcx.is_sdylib_interface_build() {
+                if find_attr!(attrs, RustcIntrinsic { .. }) || this.tcx.is_sdylib_interface_build()
+                {
                     let span = this.lower_span(span);
                     let empty_block = hir::Block {
                         hir_id: this.next_id(),
@@ -1422,7 +1436,7 @@ impl<'hir> LoweringContext<'_, 'hir> {
         for (index, parameter) in
             decl.inputs.iter().filter(|param| !param.is_const_param()).enumerate()
         {
-            let parameter = self.lower_param(parameter);
+            let parameter = self.lower_param(parameter, false);
             let span = parameter.pat.span;
 
             // Check if this is a binding pattern, if so, we can optimize and avoid adding a
@@ -2065,7 +2079,6 @@ impl<'hir> LoweringContext<'_, 'hir> {
         });
         hir::TestBinderForall {
             span: self.lower_span(forall.span),
-            hir_id: self.lower_node_id(forall.node_id),
             generics,
             body: self.arena.alloc(body),
             assert_on_exit,
@@ -2088,7 +2101,6 @@ impl<'hir> LoweringContext<'_, 'hir> {
         let params = generics.params;
         hir::TestBinderExists {
             span: self.lower_span(exists.span),
-            hir_id: self.lower_node_id(exists.node_id),
             params,
             body: self.arena.alloc(body),
         }

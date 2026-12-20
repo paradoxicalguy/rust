@@ -3,8 +3,7 @@ use std::ffi::c_uint;
 use std::{assert_matches, iter, ptr};
 
 use rustc_abi::{
-    AddressSpace, Align, BackendRepr, CVariadicStatus, Float, HasDataLayout, NumScalableVectors,
-    Primitive, Size,
+    AddressSpace, Align, BackendRepr, HasDataLayout, NumScalableVectors, Signedness, Size,
 };
 use rustc_attr_ir::find_attr;
 use rustc_codegen_ssa::RetagInfo;
@@ -20,10 +19,9 @@ use rustc_hir::def_id::LOCAL_CRATE;
 use rustc_lint_defs::builtin::DEPRECATED_LLVM_INTRINSIC;
 use rustc_middle::mir::interpret::{AllocId, Allocation, ErrorHandled, GlobalAlloc, alloc_range};
 use rustc_middle::mir::{self, BinOp};
-use rustc_middle::ty::layout::{FnAbiOf, HasTyCtxt, HasTypingEnv, LayoutOf};
+use rustc_middle::ty::layout::{FnAbiOf, HasTyCtxt, HasTypingEnv, LayoutOf, TyAndLayout};
 use rustc_middle::ty::offload_meta::OffloadMetadata;
-use rustc_middle::ty::{self, GenericArgs, Instance, SimdAlign, Ty, TyCtxt};
-use rustc_session::diagnostics::feature_err;
+use rustc_middle::ty::{self, GenericArgs, Instance, Intrinsic, SimdAlign, Ty, TyCtxt};
 use rustc_span::{ErrorGuaranteed, Span, Symbol, bug, span_bug, sym};
 use rustc_structures::CrateType;
 use rustc_symbol_mangling::{
@@ -41,12 +39,13 @@ use crate::context::CodegenCx;
 use crate::declare::declare_raw_fn;
 use crate::diagnostics::{
     AutoDiffWithoutEnable, AutoDiffWithoutLto, IntrinsicSignatureMismatch, IntrinsicWrongArch,
-    OffloadWithoutEnable, OffloadWithoutFatLTO, UnknownIntrinsic,
+    OffloadWithoutEnable, UnknownIntrinsic,
 };
 use crate::intrinsic::ty::typetree::fnc_typetrees;
-use crate::llvm::{self, Attribute, AttributePlace, Metadata, Type, TypeKind, Value};
+use crate::llvm::{
+    self, Attribute, AttributePlace, FunctionSignature, Metadata, Type, TypeKind, Value,
+};
 use crate::type_of::LayoutLlvmExt;
-use crate::va_arg::emit_va_arg;
 
 impl<'ll, 'tcx> Builder<'_, 'll, 'tcx> {
     fn black_box(&mut self, result: PlaceRef<'tcx, Value<'ll>>, span: Span) {
@@ -84,19 +83,18 @@ impl<'ll, 'tcx> Builder<'_, 'll, 'tcx> {
     }
 }
 
-impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
-    fn codegen_intrinsic_call(
+impl<'ll, 'tcx> Builder<'_, 'll, 'tcx> {
+    fn codegen_rustc_intrinsic_call(
         &mut self,
         instance: ty::Instance<'tcx>,
         args: &[OperandRef<'tcx, Value<'ll>>],
         result_layout: ty::layout::TyAndLayout<'tcx>,
         result_place: Option<PlaceValue<Value<'ll>>>,
         span: Span,
+        name: Symbol,
     ) -> IntrinsicResult<'tcx, Value<'ll>> {
         let tcx = self.tcx;
         let llvm_version = crate::llvm_util::get_version();
-
-        let name = tcx.item_name(instance.def_id());
         let fn_args = instance.args;
 
         let llval = match name {
@@ -116,24 +114,12 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                 unsafe { llvm::LLVMRustSetNoSignedZeros(call) };
                 call
             }
-            sym::ptr_mask => {
-                let ptr = args[0].immediate();
-                self.call_intrinsic(
-                    "llvm.ptrmask",
-                    &[self.val_ty(ptr), self.type_isize()],
-                    &[ptr, args[1].immediate()],
-                )
-            }
             sym::autodiff => {
                 return codegen_autodiff(self, instance, args, result_layout, result_place);
             }
             sym::offload => {
                 if tcx.sess.opts.unstable_opts.offload.is_empty() {
                     let _ = tcx.dcx().emit_err(OffloadWithoutEnable);
-                }
-
-                if tcx.sess.lto() != rustc_session::config::Lto::Fat {
-                    let _ = tcx.dcx().emit_err(OffloadWithoutFatLTO);
                 }
 
                 codegen_offload(self, tcx, instance, args);
@@ -199,69 +185,6 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
             ),
             sym::breakpoint | sym::resumable_breakpoint => {
                 self.call_intrinsic("llvm.debugtrap", &[], &[])
-            }
-            sym::va_arg => {
-                let target = &self.cx.tcx.sess.target;
-                let stability = target.supports_c_variadic_definitions();
-                if let CVariadicStatus::Unstable { feature } = stability
-                    && !self.tcx.features().enabled(feature)
-                {
-                    let msg = "C-variadic function definitions on this target are unstable";
-                    feature_err(self.sess(), feature, span, msg).emit();
-                }
-
-                let BackendRepr::Scalar(scalar) = result_layout.backend_repr else {
-                    bug!("the va_arg intrinsic does not support non-scalar types")
-                };
-
-                // We reject types that would never be passed as varargs in C because
-                // they get promoted to a larger type, specifically integers smaller than
-                // c_int and float type smaller than c_double.
-                match scalar.primitive() {
-                    Primitive::Pointer(_) => {
-                        // Pointers are always OK.
-                    }
-                    Primitive::Int(..) => {
-                        let int_width = self.cx().size_of(result_layout.ty).bits();
-                        let target_c_int_width = self.cx().sess().target.options.c_int_width;
-                        if int_width < u64::from(target_c_int_width) {
-                            // Smaller integer types are automatically promototed and `va_arg`
-                            // should not be called on them.
-                            bug!(
-                                "va_arg got i{} but needs at least c_int (an i{})",
-                                int_width,
-                                target_c_int_width
-                            );
-                        }
-                    }
-                    Primitive::Float(Float::F16) => {
-                        bug!("the va_arg intrinsic does not support `f16`")
-                    }
-                    Primitive::Float(Float::F16B) => {
-                        bug!("the va_arg intrinsic does not support `f16b`")
-                    }
-                    Primitive::Float(Float::F32) => {
-                        // c_double is actually f32 on avr.
-                        if self.cx().sess().target.arch != Arch::Avr {
-                            bug!("the va_arg intrinsic does not support `f32` on this target")
-                        }
-                    }
-                    Primitive::Float(Float::F64) => {
-                        // 64-bit floats are always OK.
-                    }
-                    Primitive::Float(Float::F128) => {
-                        // Supported on some targets, especially where long double is IEEE f128.
-                    }
-                    Primitive::Float(Float::PpcF128) => {
-                        // Supported on powerpc and powerpc64 targets.
-                    }
-                    Primitive::Float(Float::X87F80) => {
-                        // FIXME(x87_f80) we should support this.
-                        bug!("the va_arg intrinsic does not currently support `x87_f80`")
-                    }
-                }
-
-                emit_va_arg(self, args[0], result_layout)
             }
 
             sym::volatile_load | sym::unaligned_volatile_load => {
@@ -332,13 +255,13 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                 return IntrinsicResult::Operand(OperandValue::ZeroSized);
             }
             sym::carrying_mul_add => {
-                let (size, signed) = fn_args.type_at(0).int_size_and_signed(self.tcx);
+                let (size, signedness) = fn_args.type_at(0).int_size_and_signedness(self.tcx);
 
                 let wide_llty = self.type_ix(size.bits() * 2);
                 let args = args.as_array().unwrap();
-                let [a, b, c, d] = args.map(|a| self.intcast(a.immediate(), wide_llty, signed));
+                let [a, b, c, d] = args.map(|a| self.intcast(a.immediate(), wide_llty, signedness));
 
-                let wide = if signed {
+                let wide = if signedness.is_signed() {
                     let prod = self.unchecked_smul(a, b);
                     let acc = self.unchecked_sadd(prod, c);
                     self.unchecked_sadd(acc, d)
@@ -386,7 +309,7 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                     });
                     return IntrinsicResult::Err(err);
                 }
-                let (size, signed) = ty.int_size_and_signed(self.tcx);
+                let (size, signedness) = ty.int_size_and_signedness(self.tcx);
                 let width = size.bits();
                 let llty = self.type_ix(width);
                 match name {
@@ -400,7 +323,7 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                         };
                         let ret =
                             self.call_intrinsic(llvm_name, &[llty], &[args[0].immediate(), y]);
-                        self.intcast(ret, result_layout.llvm_type(self), false)
+                        self.intcast(ret, result_layout.llvm_type(self), Signedness::Unsigned)
                     }
                     sym::ctpop => self.ctpop(args[0].immediate()),
                     sym::bswap => {
@@ -421,11 +344,11 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                     sym::integer_min | sym::integer_max => {
                         let lhs = args[0].immediate();
                         let rhs = args[1].immediate();
-                        let llvm_name = match (name, signed) {
-                            (sym::integer_max, false) => "llvm.umax",
-                            (sym::integer_max, true) => "llvm.smax",
-                            (sym::integer_min, false) => "llvm.umin",
-                            (sym::integer_min, true) => "llvm.smin",
+                        let llvm_name = match (name, signedness) {
+                            (sym::integer_max, Signedness::Unsigned) => "llvm.umax",
+                            (sym::integer_max, Signedness::Signed) => "llvm.smax",
+                            (sym::integer_min, Signedness::Unsigned) => "llvm.umin",
+                            (sym::integer_min, Signedness::Signed) => "llvm.smin",
                             _ => bug!(),
                         };
                         self.call_intrinsic(llvm_name, &[llty], &[lhs, rhs])
@@ -439,7 +362,8 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
 
                         // llvm expects shift to be the same type as the values, but rust
                         // always uses `u32`.
-                        let raw_shift = self.intcast(raw_shift, self.val_ty(lhs), false);
+                        let raw_shift =
+                            self.intcast(raw_shift, self.val_ty(lhs), Signedness::Unsigned);
 
                         self.call_intrinsic(llvm_name, &[llty], &[lhs, rhs, raw_shift])
                     }
@@ -449,7 +373,10 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                         let rhs = args[1].immediate();
                         let llvm_name = format!(
                             "llvm.{}{}.sat",
-                            if signed { 's' } else { 'u' },
+                            match signedness {
+                                Signedness::Signed => 's',
+                                Signedness::Unsigned => 'u',
+                            },
                             if is_add { "add" } else { "sub" },
                         );
                         self.call_intrinsic(llvm_name, &[llty], &[lhs, rhs])
@@ -488,7 +415,7 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                         ty
                     );
                 };
-                let llty = self.type_float_from_ty(*f);
+                let llty = self.type_float_from_ty(f);
                 let llvm_name = match name {
                     sym::copysign => "llvm.copysign",
                     sym::fabs => "llvm.fabs",
@@ -538,6 +465,26 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                 self.call_intrinsic(
                     llvm_name,
                     params,
+                    &args.iter().map(|arg| arg.immediate()).collect::<Vec<_>>(),
+                )
+            }
+
+            sym::scalbn => {
+                let ty = args[0].layout.ty;
+                let ty::Float(f) = ty.kind() else {
+                    span_bug!(
+                        span,
+                        "the `{}` intrinsic requires a floating-point argument, got {:?}",
+                        name,
+                        ty
+                    );
+                };
+                let llty = self.type_float_from_ty(f);
+
+                // For our floats (that use a radix of 2), scalbn corresponds to ldexp.
+                self.call_intrinsic(
+                    "llvm.ldexp",
+                    &[llty, self.type_i32()],
                     &args.iter().map(|arg| arg.immediate()).collect::<Vec<_>>(),
                 )
             }
@@ -629,7 +576,7 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                 // must be obeyed by the GPU runtime.
                 // When multiple of these global variables are used by a kernel, the maximum alignment is taken.
                 // See https://github.com/llvm/llvm-project/blob/a271d07488a85ce677674bbe8101b10efff58c95/llvm/lib/Target/AMDGPU/AMDGPULowerModuleLDSPass.cpp#L821
-                let alignment = self.align_of(*inner_ty).bytes() as u32;
+                let alignment = self.align_of(inner_ty).bytes() as u32;
                 unsafe {
                     // FIXME Workaround the above issue by taking maximum alignment if the global existed
                     if tcx.sess.target.arch == Arch::Nvptx64 {
@@ -773,9 +720,9 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                         {
                             let (size, elem_ty) = arg.layout.ty.simd_size_and_type(self.tcx());
                             let elem_ll_ty = match elem_ty.kind() {
-                                ty::Float(f) => self.type_float_from_ty(*f),
-                                ty::Int(i) => self.type_int_from_ty(*i),
-                                ty::Uint(u) => self.type_uint_from_ty(*u),
+                                ty::Float(f) => self.type_float_from_ty(f),
+                                ty::Int(i) => self.type_int_from_ty(i),
+                                ty::Uint(u) => self.type_uint_from_ty(u),
                                 ty::RawPtr(_, _) => self.type_ptr(),
                                 _ => unreachable!(),
                             };
@@ -793,13 +740,24 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                 {
                     let (size, elem_ty) = result_layout.ty.simd_size_and_type(self.tcx());
                     let elem_ll_ty = match elem_ty.kind() {
-                        ty::Float(f) => self.type_float_from_ty(*f),
-                        ty::Int(i) => self.type_int_from_ty(*i),
-                        ty::Uint(u) => self.type_uint_from_ty(*u),
+                        ty::Float(f) => self.type_float_from_ty(f),
+                        ty::Int(i) => self.type_int_from_ty(i),
+                        ty::Uint(u) => self.type_uint_from_ty(u),
                         ty::RawPtr(_, _) => self.type_ptr(),
                         _ => unreachable!(),
                     };
                     self.type_vector(elem_ll_ty, size)
+                } else if let ty::Array(elem, _) = result_layout.ty.kind()
+                    && let ty::Uint(ty::UintTy::U8) = elem.kind()
+                {
+                    // Byte arrays are used to represent iN.
+                    assert_matches!(
+                        result_layout.backend_repr,
+                        BackendRepr::Memory { sized: true }
+                    );
+                    self.type_ix(result_layout.size.bits())
+                } else if result_layout.is_zst() {
+                    self.type_void()
                 } else {
                     result_layout.llvm_type(self)
                 };
@@ -853,6 +811,15 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
             }
         };
 
+        self.llvm_value_to_intrinsicresult(llval, result_layout, result_place)
+    }
+
+    fn llvm_value_to_intrinsicresult(
+        &mut self,
+        llval: Value<'ll>,
+        result_layout: ty::layout::TyAndLayout<'tcx>,
+        result_place: Option<PlaceValue<Value<'ll>>>,
+    ) -> IntrinsicResult<'tcx, Value<'ll>> {
         if let BackendRepr::Memory { .. } = result_layout.backend_repr {
             // We have an llvm immediate, but that's not what cg_ssa expects,
             // so write it into the place (that always exists for memory)
@@ -867,16 +834,17 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
         }
     }
 
-    fn codegen_llvm_intrinsic_call(
+    fn codegen_llvm_intrinsic_call_impl(
         &mut self,
         instance: ty::Instance<'tcx>,
-        args: &[OperandRef<'tcx, Self::Value>],
-        _is_cleanup: bool,
-    ) -> Self::Value {
+        intrinsic_name: &str,
+        args: &[OperandRef<'tcx, Value<'ll>>],
+        memory_return_place: Option<PlaceValue<Value<'ll>>>,
+    ) -> (IntrinsicResult<'tcx, Value<'ll>>, TyAndLayout<'tcx>) {
         let tcx = self.tcx();
 
         let fn_ty = instance.ty(tcx, self.typing_env());
-        let fn_sig = match *fn_ty.kind() {
+        let fn_sig = match fn_ty.kind() {
             ty::FnDef(def_id, args) => tcx.instantiate_bound_regions_with_erased(
                 tcx.fn_sig(def_id).instantiate(tcx, args.no_bound_vars().unwrap()).skip_norm_wip(),
             ),
@@ -885,10 +853,15 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
         assert!(!fn_sig.c_variadic());
 
         let ret_layout = self.layout_of(fn_sig.output());
-        let llreturn_ty = if ret_layout.is_zst() {
-            self.type_void()
+        let (llreturn_ty, return_struct_fields) = if ret_layout.is_zst() {
+            (self.type_void(), vec![])
+        } else if ret_layout.is_aggregate() {
+            let fields =
+                rustc_codegen_ssa::mir::intrinsic_return_struct_fields(self.cx, ret_layout);
+            let llvm_fields = fields.iter().copied().map(|(t, _)| t).collect::<Vec<_>>();
+            (self.type_struct(&llvm_fields), fields)
         } else {
-            ret_layout.immediate_llvm_type(self)
+            (ret_layout.immediate_llvm_type(self), vec![])
         };
 
         let mut llargument_tys = Vec::with_capacity(fn_sig.inputs().len());
@@ -903,19 +876,17 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
         let fn_ptr = if let Some(&llfn) = self.intrinsic_instances.borrow().get(&instance) {
             llfn
         } else {
-            let sym = tcx.symbol_name(instance).name;
-
-            let llfn = if let Some(llfn) = self.get_declared_value(sym) {
+            let llfn = if let Some(llfn) = self.get_declared_value(intrinsic_name) {
                 llfn
             } else {
-                intrinsic_fn(self, sym, llreturn_ty, llargument_tys, instance)
+                intrinsic_fn(self, intrinsic_name, llreturn_ty, llargument_tys, instance)
             };
 
             self.intrinsic_instances.borrow_mut().insert(instance, llfn);
 
             llfn
         };
-        let fn_ty = self.get_type_of_global(fn_ptr);
+        let fn_ty = self.get_type_of_function_global(fn_ptr);
 
         let mut llargs = args.iter().map(|arg| arg.immediate()).collect::<Vec<_>>();
 
@@ -944,14 +915,103 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
             )
         };
 
-        let src_ty = self.val_ty(llret);
-        let dest_ty = llreturn_ty;
-        assert!(
-            can_autocast(self, dest_ty, src_ty),
-            "Cannot match `{src_ty:?}` (expected) with `{dest_ty:?}` (found) in `{fn_ptr:?}`"
-        );
+        if ret_layout.is_zst() {
+            // Match `llvm_value_to_intrinsicresult`
+            (IntrinsicResult::WroteIntoPlace, ret_layout)
+        } else if return_struct_fields.is_empty() {
+            let src_ty = self.val_ty(llret);
+            let dest_ty = llreturn_ty;
+            assert!(
+                can_autocast(self, dest_ty, src_ty),
+                "Cannot match `{src_ty:?}` (expected) with `{dest_ty:?}` (found) in `{fn_ptr:?}`"
+            );
 
-        autocast(self, llret, src_ty, dest_ty)
+            (
+                IntrinsicResult::Operand(OperandValue::Immediate(autocast(
+                    self, llret, src_ty, dest_ty,
+                ))),
+                ret_layout,
+            )
+        } else {
+            let fields = return_struct_fields.into_iter().enumerate().map(|(i, (dest_ty, offset))| {
+                let value = self.extract_value(llret, i as u64);
+                let src_ty = self.val_ty(value);
+                assert!(
+                    can_autocast(self, dest_ty, src_ty),
+                    "Cannot match `{src_ty:?}` (expected) with `{dest_ty:?}` (found) in `{fn_ptr:?}`"
+                );
+                let value = autocast(self, value, src_ty, dest_ty);
+                (offset, value)
+            }).collect();
+            (
+                rustc_codegen_ssa::mir::store_intrinsic_return_struct(
+                    self,
+                    ret_layout,
+                    memory_return_place,
+                    fields,
+                ),
+                ret_layout,
+            )
+        }
+    }
+}
+
+impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
+    fn codegen_intrinsic_call(
+        &mut self,
+        instance: ty::Instance<'tcx>,
+        args: &[OperandRef<'tcx, Value<'ll>>],
+        result_layout: ty::layout::TyAndLayout<'tcx>,
+        result_place: Option<PlaceValue<Value<'ll>>>,
+        span: Span,
+    ) -> IntrinsicResult<'tcx, Value<'ll>> {
+        let tcx = self.tcx;
+        let name = tcx.intrinsic(instance.def_id()).unwrap().name;
+
+        match name {
+            Intrinsic::Rustc(name) => self.codegen_rustc_intrinsic_call(
+                instance,
+                args,
+                result_layout,
+                result_place,
+                span,
+                name,
+            ),
+            Intrinsic::Backend { llvm } => {
+                self.codegen_llvm_intrinsic_call_impl(instance, llvm.as_str(), args, result_place).0
+            }
+        }
+    }
+
+    fn codegen_llvm_intrinsic_call(
+        &mut self,
+        instance: ty::Instance<'tcx>,
+        args: &[OperandRef<'tcx, Self::Value>],
+        memory_return_place: Option<PlaceValue<Self::Value>>,
+        _is_cleanup: bool,
+    ) -> Self::Value {
+        let (result, ret_layout) = self.codegen_llvm_intrinsic_call_impl(
+            instance,
+            self.tcx().symbol_name(instance).name,
+            args,
+            memory_return_place,
+        );
+        let is_memory = matches!(ret_layout.backend_repr, BackendRepr::Memory { .. });
+        match result {
+            IntrinsicResult::Operand(val) => {
+                assert!(!is_memory);
+                assert!(memory_return_place.is_none());
+                OperandRef { val, layout: ret_layout, move_annotation: None }
+                    .immediate_or_packed_pair(self)
+            }
+            IntrinsicResult::WroteIntoPlace => {
+                assert!(is_memory);
+                assert!(memory_return_place.is_some() || ret_layout.is_zst());
+                // Return value won't be used.
+                self.const_u8(0)
+            }
+            res => bug!("Unexpected LLVM intrinsic result {res:?}"),
+        }
     }
 
     fn abort_immediate(&mut self) {
@@ -978,7 +1038,7 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
 
     fn ctpop(&mut self, val: Self::Value) -> Self::Value {
         let ret = self.call_intrinsic("llvm.ctpop", &[self.val_ty(val)], &[val]);
-        self.intcast(ret, self.type_i32(), false)
+        self.intcast(ret, self.type_i32(), Signedness::Unsigned)
     }
 
     fn type_checked_load(
@@ -1037,23 +1097,6 @@ fn can_autocast<'ll>(cx: &CodegenCx<'ll, '_>, rust_ty: Type<'ll>, llvm_ty: Type<
     }
 
     match cx.type_kind(llvm_ty) {
-        // Some LLVM intrinsics return **non-packed** structs, but they can't be mimicked from Rust
-        // due to auto field-alignment in non-packed structs (packed structs are represented in LLVM
-        // as, well, packed structs, so they won't match with those either)
-        TypeKind::Struct if cx.type_kind(rust_ty) == TypeKind::Struct => {
-            let rust_element_tys = cx.struct_element_types(rust_ty);
-            let llvm_element_tys = cx.struct_element_types(llvm_ty);
-
-            if rust_element_tys.len() != llvm_element_tys.len() {
-                return false;
-            }
-
-            iter::zip(rust_element_tys, llvm_element_tys).all(
-                |(rust_element_ty, llvm_element_ty)| {
-                    can_autocast(cx, rust_element_ty, llvm_element_ty)
-                },
-            )
-        }
         _ if let Some((llvm_element_ty, element_count)) =
             cx.vector_element_type_and_length(llvm_ty) =>
         {
@@ -1097,19 +1140,6 @@ fn autocast<'ll>(
         return val;
     }
     match (bx.type_kind(src_ty), bx.type_kind(dest_ty)) {
-        // re-pack structs
-        (TypeKind::Struct, TypeKind::Struct) => {
-            let mut ret = bx.const_poison(dest_ty);
-            for (idx, (src_element_ty, dest_element_ty)) in
-                iter::zip(bx.struct_element_types(src_ty), bx.struct_element_types(dest_ty))
-                    .enumerate()
-            {
-                let elt = bx.extract_value(val, idx as u64);
-                let casted_elt = autocast(bx, elt, src_element_ty, dest_element_ty);
-                ret = bx.insert_value(ret, casted_elt, idx as u64);
-            }
-            ret
-        }
         // cast from the i1xN vector type to the primitive type
         (TypeKind::Vector, TypeKind::Integer)
             if let Some((elem, vector_length)) = bx.vector_element_type_and_length(src_ty)
@@ -1201,15 +1231,23 @@ fn intrinsic_fn<'ll, 'tcx>(
     {
         // FIXME: also do this for overloaded intrinsics
         let llfn = intrinsic.get_declaration(bx.llmod, &[]);
-        let llvm_fn_ty = bx.get_type_of_global(llfn);
+        let llvm_fn_ty = bx.get_type_of_function_global(llfn);
 
         let llvm_return_ty = bx.get_return_type(llvm_fn_ty);
         let llvm_argument_tys = bx.func_params_types(llvm_fn_ty);
         let llvm_is_variadic = bx.func_is_variadic(llvm_fn_ty);
 
+        let (rust_return_tys, llvm_return_tys) = if bx.type_kind(rust_return_ty) == TypeKind::Struct
+            && bx.type_kind(llvm_return_ty) == TypeKind::Struct
+        {
+            (bx.struct_element_types(rust_return_ty), bx.struct_element_types(llvm_return_ty))
+        } else {
+            (vec![rust_return_ty], vec![llvm_return_ty])
+        };
         let is_correct_signature = !llvm_is_variadic
             && rust_argument_tys.len() == llvm_argument_tys.len()
-            && iter::once((rust_return_ty, llvm_return_ty))
+            && rust_return_tys.len() == llvm_return_tys.len()
+            && iter::zip(rust_return_tys, llvm_return_tys)
                 .chain(iter::zip(rust_argument_tys, llvm_argument_tys))
                 .all(|(rust_ty, llvm_ty)| can_autocast(bx, rust_ty, llvm_ty));
 
@@ -1645,7 +1683,7 @@ fn gen_fn<'a, 'll, 'tcx>(
     name: &str,
     rust_fn_sig: ty::PolyFnSig<'tcx>,
     codegen: &mut dyn FnMut(Builder<'a, 'll, 'tcx>),
-) -> (Type<'ll>, Value<'ll>) {
+) -> (FunctionSignature<'ll>, Value<'ll>) {
     let fn_abi = cx.fn_abi_of_fn_ptr(rust_fn_sig, ty::List::empty());
     let llty = fn_abi.llvm_type(cx);
     let llfn = cx.declare_fn(name, fn_abi, None);
@@ -1667,7 +1705,7 @@ fn gen_fn<'a, 'll, 'tcx>(
 fn get_rust_try_fn<'a, 'll, 'tcx>(
     cx: &'a CodegenCx<'ll, 'tcx>,
     codegen: &mut dyn FnMut(Builder<'a, 'll, 'tcx>),
-) -> (Type<'ll>, Value<'ll>) {
+) -> (FunctionSignature<'ll>, Value<'ll>) {
     if let Some(llfn) = cx.rust_try_fn.get() {
         return llfn;
     }
@@ -1764,7 +1802,7 @@ fn codegen_autodiff<'ll, 'tcx>(
         _ => bug!("invalid args"),
     };
 
-    let fn_diff = match Instance::try_resolve(tcx, bx.cx.typing_env(), *diff_id, diff_args) {
+    let fn_diff = match Instance::try_resolve(tcx, bx.cx.typing_env(), diff_id, diff_args) {
         Ok(Some(instance)) => instance,
         Ok(None) => bug!(
             "could not resolve ({:?}, {:?}) to a specific autodiff instance",
@@ -1827,7 +1865,7 @@ fn codegen_offload<'ll, 'tcx>(
         _ => bug!("invalid offload intrinsic arg"),
     };
 
-    let fn_target = match Instance::try_resolve(tcx, cx.typing_env(), *target_id, target_args) {
+    let fn_target = match Instance::try_resolve(tcx, cx.typing_env(), target_id, target_args) {
         Ok(Some(instance)) => instance,
         Ok(None) => bug!(
             "could not resolve ({:?}, {:?}) to a specific offload instance",
@@ -1862,6 +1900,9 @@ fn codegen_offload<'ll, 'tcx>(
     let mut types = Vec::new();
 
     for (i, arg_abi) in fn_abi.args.iter().enumerate() {
+        if matches!(arg_abi.mode, PassMode::Ignore) {
+            continue;
+        }
         let ty = inputs[i];
         let decomposed = OffloadMetadata::handle_abi(cx, tcx, ty, arg_abi);
 
@@ -1909,9 +1950,7 @@ fn get_args_from_tuple<'ll, 'tcx>(
             let tuple_place = PlaceRef { val: ptr, layout: tuple_op.layout };
 
             let mut result = Vec::with_capacity(fn_abi.args.len());
-            let mut tuple_index = 0;
-
-            for arg in &fn_abi.args {
+            for (tuple_index, arg) in fn_abi.args.iter().enumerate() {
                 match arg.mode {
                     PassMode::Ignore => {}
                     PassMode::Direct(_) | PassMode::Cast { .. } => {
@@ -1919,7 +1958,6 @@ fn get_args_from_tuple<'ll, 'tcx>(
                         let llvm_ty = field.layout.llvm_type(bx.cx);
                         let val = bx.load(llvm_ty, field.val.llval, field.val.align);
                         result.push(val);
-                        tuple_index += 1;
                     }
                     PassMode::Pair(_, _) => {
                         let field = tuple_place.project_field(bx, tuple_index);
@@ -1927,12 +1965,10 @@ fn get_args_from_tuple<'ll, 'tcx>(
                         let pair_val = bx.load(llvm_ty, field.val.llval, field.val.align);
                         result.push(bx.extract_value(pair_val, 0));
                         result.push(bx.extract_value(pair_val, 1));
-                        tuple_index += 1;
                     }
                     PassMode::Indirect { .. } => {
                         let field = tuple_place.project_field(bx, tuple_index);
                         result.push(field.val.llval);
-                        tuple_index += 1;
                     }
                     PassMode::IndirectUnsized { .. } => {
                         bug!("autodiff/offload args must not be unsized");
@@ -2376,12 +2412,9 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
             {
                 // Zero-extend iN to the array length:
                 let ze = bx.zext(i_, bx.type_ix(expected_bytes * 8));
-
-                // Convert the integer to a byte array
-                let ptr = bx.alloca(Size::from_bytes(expected_bytes), Align::ONE);
-                bx.store(ze, ptr, Align::ONE);
-                let array_ty = bx.type_byte_array(Size::from_bytes(expected_bytes));
-                return Ok(bx.load(array_ty, ptr, Align::ONE));
+                // `codegen_intrinsic_call` will store the result to the return place for
+                // `BackendRepr::Memory` types.
+                return Ok(ze);
             }
             _ => return_error!(InvalidMonomorphization::CannotReturn {
                 span,
@@ -2412,7 +2445,7 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
         let ty::Float(f) = in_elem.kind() else {
             return_error!(InvalidMonomorphization::BasicFloatType { span, name, ty: in_ty });
         };
-        let elem_ty = bx.cx.type_float_from_ty(*f);
+        let elem_ty = bx.cx.type_float_from_ty(f);
 
         let vec_ty = bx.type_vector(elem_ty, in_len);
 
@@ -2465,7 +2498,7 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
     }
 
     fn llvm_vector_ty<'ll>(cx: &CodegenCx<'ll, '_>, elem_ty: Ty<'_>, vec_len: u64) -> Type<'ll> {
-        let elem_ty = match *elem_ty.kind() {
+        let elem_ty = match elem_ty.kind() {
             ty::Int(v) => cx.type_int_from_ty(v),
             ty::Uint(v) => cx.type_uint_from_ty(v),
             ty::Float(v) => cx.type_float_from_ty(v),
@@ -2524,7 +2557,7 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
 
         require!(
             matches!(
-                *element_ty1.kind(),
+                element_ty1.kind(),
                 ty::RawPtr(p_ty, _) if p_ty == in_elem && p_ty.kind() == element_ty0.kind()
             ),
             InvalidMonomorphization::ExpectedElementType {
@@ -2626,7 +2659,7 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
 
         require!(
             matches!(
-                *pointer_ty.kind(),
+                pointer_ty.kind(),
                 ty::RawPtr(p_ty, _) if p_ty == values_elem && p_ty.kind() == values_elem.kind()
             ),
             InvalidMonomorphization::ExpectedElementType {
@@ -2706,7 +2739,7 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
         // The second argument must be a mutable pointer type matching the element type
         require!(
             matches!(
-                *pointer_ty.kind(),
+                pointer_ty.kind(),
                 ty::RawPtr(p_ty, p_mutbl)
                     if p_ty == values_elem && p_ty.kind() == values_elem.kind() && p_mutbl.is_mut()
             ),
@@ -2789,7 +2822,7 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
 
         require!(
             matches!(
-                *element_ty1.kind(),
+                element_ty1.kind(),
                 ty::RawPtr(p_ty, p_mutbl)
                     if p_ty == in_elem && p_mutbl.is_mut() && p_ty.kind() == element_ty0.kind()
             ),
@@ -2916,8 +2949,9 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
                     InvalidMonomorphization::ReturnType { span, name, in_elem, in_ty, ret_ty }
                 );
                 return match in_elem.kind() {
-                    ty::Int(_i) => Ok(bx.$int_red(args[0].immediate(), true)),
-                    ty::Uint(_u) => Ok(bx.$int_red(args[0].immediate(), false)),
+                    ty::Int(_) | ty::Uint(_) => {
+                        Ok(bx.$int_red(args[0].immediate(), in_elem.signedness()))
+                    }
                     _ => return_error!(InvalidMonomorphization::UnsupportedSymbol {
                         span,
                         name,
@@ -3120,16 +3154,11 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
             return Ok(args[0].immediate());
         }
 
-        #[derive(Copy, Clone)]
-        enum Sign {
-            Unsigned,
-            Signed,
-        }
-        use Sign::*;
+        use Signedness::*;
 
         enum Style {
             Float,
-            Int(Sign),
+            Int(Signedness),
             Unsupported,
         }
 
@@ -3161,31 +3190,27 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
         };
 
         match (in_style, out_style) {
-            (Style::Int(sign), Style::Int(_)) => {
+            (Style::Int(signedness), Style::Int(_)) => {
                 return Ok(match in_width.cmp(&out_width) {
                     Ordering::Greater => bx.trunc(args[0].immediate(), llret_ty),
                     Ordering::Equal => args[0].immediate(),
-                    Ordering::Less => match sign {
-                        Sign::Signed => bx.sext(args[0].immediate(), llret_ty),
-                        Sign::Unsigned => bx.zext(args[0].immediate(), llret_ty),
+                    Ordering::Less => match signedness {
+                        Signedness::Signed => bx.sext(args[0].immediate(), llret_ty),
+                        Signedness::Unsigned => bx.zext(args[0].immediate(), llret_ty),
                     },
                 });
             }
-            (Style::Int(Sign::Signed), Style::Float) => {
+            (Style::Int(Signedness::Signed), Style::Float) => {
                 return Ok(bx.sitofp(args[0].immediate(), llret_ty));
             }
-            (Style::Int(Sign::Unsigned), Style::Float) => {
+            (Style::Int(Signedness::Unsigned), Style::Float) => {
                 return Ok(bx.uitofp(args[0].immediate(), llret_ty));
             }
-            (Style::Float, Style::Int(sign)) => {
-                return Ok(match (sign, name == sym::simd_as) {
-                    (Sign::Unsigned, false) => bx.fptoui(args[0].immediate(), llret_ty),
-                    (Sign::Signed, false) => bx.fptosi(args[0].immediate(), llret_ty),
-                    (_, true) => bx.cast_float_to_int(
-                        matches!(sign, Sign::Signed),
-                        args[0].immediate(),
-                        llret_ty,
-                    ),
+            (Style::Float, Style::Int(signedness)) => {
+                return Ok(match (signedness, name == sym::simd_as) {
+                    (Signedness::Unsigned, false) => bx.fptoui(args[0].immediate(), llret_ty),
+                    (Signedness::Signed, false) => bx.fptosi(args[0].immediate(), llret_ty),
+                    (_, true) => bx.cast_float_to_int(signedness, args[0].immediate(), llret_ty),
                 });
             }
             (Style::Float, Style::Float) => {
@@ -3267,7 +3292,7 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
             | sym::simd_funnel_shr
     ) {
         let vec_ty = bx.cx.type_vector(
-            match *in_elem.kind() {
+            match in_elem.kind() {
                 ty::Int(i) => bx.cx.type_int_from_ty(i),
                 ty::Uint(i) => bx.cx.type_uint_from_ty(i),
                 _ => return_error!(InvalidMonomorphization::UnsupportedOperation {
@@ -3290,7 +3315,7 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
             sym::simd_carryless_mul => "llvm.clmul",
             _ => unreachable!(),
         };
-        let int_size = in_elem.int_size_and_signed(bx.tcx()).0.bits();
+        let int_size = in_elem.int_size_and_signedness(bx.tcx()).0.bits();
 
         return match name {
             // byte swap is no-op for i8/u8
@@ -3347,7 +3372,7 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
         let lhs = args[0].immediate();
         let rhs = args[1].immediate();
         let is_add = name == sym::simd_saturating_add;
-        let (signed, elem_ty) = match *in_elem.kind() {
+        let (signed, elem_ty) = match in_elem.kind() {
             ty::Int(i) => (true, bx.cx.type_int_from_ty(i)),
             ty::Uint(i) => (false, bx.cx.type_uint_from_ty(i)),
             _ => {

@@ -103,15 +103,19 @@ use crate::sync::atomic::{
 /// A type for atomic ordering parameters for intrinsics. This is a separate type from
 /// `atomic::Ordering` so that we can make it `ConstParamTy` and fix the values used here without a
 /// risk of leaking that to stable code.
-#[allow(missing_docs)]
 #[derive(Debug, ConstParamTy, PartialEq, Eq)]
 pub enum AtomicOrdering {
     // These values must match the compiler's `AtomicOrdering` defined in
     // `rustc_middle/src/ty/consts/int.rs`!
+    /// [`Ordering::Relaxed`][`crate::sync::atomic::Ordering::Relaxed`]
     Relaxed = 0,
+    /// [`Ordering::Release`][`crate::sync::atomic::Ordering::Release`]
     Release = 1,
+    /// [`Ordering::Acquire`][`crate::sync::atomic::Ordering::Acquire`]
     Acquire = 2,
+    /// [`Ordering::AcqRel`][`crate::sync::atomic::Ordering::AcqRel`]
     AcqRel = 3,
+    /// [`Ordering::SeqCst`][`crate::sync::atomic::Ordering::SeqCst`]
     SeqCst = 4,
 }
 
@@ -504,7 +508,7 @@ pub const unsafe fn atomic_singlethreadfence<const ORD: AtomicOrdering>();
 /// The `LOCALITY` argument is a temporal locality specifier ranging from (0) - no locality,
 /// to (3) - extremely local keep in cache.
 ///
-/// This intrinsic does not have a stable counterpart.
+/// The public version of this intrinsic is [`core::hint::prefetch_read`].
 #[rustc_intrinsic]
 #[rustc_nounwind]
 #[miri::intrinsic_fallback_is_spec]
@@ -521,7 +525,7 @@ pub const fn prefetch_read_data<T, const LOCALITY: i32>(data: *const T) {
 /// The `LOCALITY` argument is a temporal locality specifier ranging from (0) - no locality,
 /// to (3) - extremely local keep in cache.
 ///
-/// This intrinsic does not have a stable counterpart.
+/// The public version of this intrinsic is [`core::hint::prefetch_write`].
 #[rustc_intrinsic]
 #[rustc_nounwind]
 #[miri::intrinsic_fallback_is_spec]
@@ -538,7 +542,7 @@ pub const fn prefetch_write_data<T, const LOCALITY: i32>(data: *const T) {
 /// The `LOCALITY` argument is a temporal locality specifier ranging from (0) - no locality,
 /// to (3) - extremely local keep in cache.
 ///
-/// This intrinsic does not have a stable counterpart.
+/// The public version of this intrinsic is [`core::hint::prefetch_read_instruction`].
 #[rustc_intrinsic]
 #[rustc_nounwind]
 #[miri::intrinsic_fallback_is_spec]
@@ -555,7 +559,7 @@ pub const fn prefetch_read_instruction<T, const LOCALITY: i32>(data: *const T) {
 /// The `LOCALITY` argument is a temporal locality specifier ranging from (0) - no locality,
 /// to (3) - extremely local keep in cache.
 ///
-/// This intrinsic does not have a stable counterpart.
+/// This intrinsic does not have a public counterpart.
 #[rustc_intrinsic]
 #[rustc_nounwind]
 #[miri::intrinsic_fallback_is_spec]
@@ -689,7 +693,7 @@ pub const fn cold_path() {}
 /// Therefore, implementations must not require the user to uphold
 /// any safety invariants.
 ///
-/// This intrinsic does not have a stable counterpart.
+/// The public counterpart for this intrinsic is [`core::hint::likely`].
 #[rustc_nounwind]
 #[inline(always)]
 pub const fn likely(b: bool) -> bool {
@@ -711,7 +715,7 @@ pub const fn likely(b: bool) -> bool {
 /// Therefore, implementations must not require the user to uphold
 /// any safety invariants.
 ///
-/// This intrinsic does not have a stable counterpart.
+/// The public counterpart for this intrinsic is [`core::hint::unlikely`].
 #[rustc_nounwind]
 #[inline(always)]
 pub const fn unlikely(b: bool) -> bool {
@@ -1218,14 +1222,7 @@ pub fn ptr_mask<T>(ptr: *const T, mask: usize) -> *const T;
 /// Equivalent to the appropriate `llvm.memcpy.p0i8.0i8.*` intrinsic, with
 /// a size of `count` * `size_of::<T>()` and an alignment of `align_of::<T>()`.
 ///
-/// This intrinsic does not have a stable counterpart.
-/// # Safety
-///
-/// The safety requirements are consistent with [`copy_nonoverlapping`]
-/// while the read and write behaviors are volatile,
-/// which means it will not be optimized out unless `_count` or `size_of::<T>()` is equal to zero.
-///
-/// [`copy_nonoverlapping`]: ptr::copy_nonoverlapping
+/// This intrinsic does not have a public counterpart.
 #[rustc_intrinsic]
 #[rustc_nounwind]
 pub unsafe fn volatile_copy_nonoverlapping_memory<T>(dst: *mut T, src: *const T, count: usize);
@@ -1235,20 +1232,14 @@ pub unsafe fn volatile_copy_nonoverlapping_memory<T>(dst: *mut T, src: *const T,
 /// The volatile parameter is set to `true`, so it will not be optimized out
 /// unless size is equal to zero.
 ///
-/// This intrinsic does not have a stable counterpart.
+/// This intrinsic does not have a public counterpart.
 #[rustc_intrinsic]
 #[rustc_nounwind]
 pub unsafe fn volatile_copy_memory<T>(dst: *mut T, src: *const T, count: usize);
 /// Equivalent to the appropriate `llvm.memset.p0i8.*` intrinsic, with a
 /// size of `count * size_of::<T>()` and an alignment of `align_of::<T>()`.
 ///
-/// This intrinsic does not have a stable counterpart.
-/// # Safety
-///
-/// The safety requirements are consistent with [`write_bytes`] while the write behavior is volatile,
-/// which means it will not be optimized out unless `_count` or `size_of::<T>()` is equal to zero.
-///
-/// [`write_bytes`]: ptr::write_bytes
+/// This intrinsic does not have a public counterpart.
 #[rustc_intrinsic]
 #[rustc_nounwind]
 pub const unsafe fn volatile_set_memory<T>(dst: *mut T, val: u8, count: usize);
@@ -1256,12 +1247,20 @@ pub const unsafe fn volatile_set_memory<T>(dst: *mut T, val: u8, count: usize);
 /// Performs a volatile load from the `src` pointer.
 ///
 /// The stabilized version of this intrinsic is [`core::ptr::read_volatile`].
+///
+/// # Safety
+///
+/// See [`crate::ptr::read_volatile`] for safety conditions.
 #[rustc_intrinsic]
 #[rustc_nounwind]
 pub const unsafe fn volatile_load<T>(src: *const T) -> T;
 /// Performs a volatile store to the `dst` pointer.
 ///
 /// The stabilized version of this intrinsic is [`core::ptr::write_volatile`].
+///
+/// # Safety
+///
+/// See [`crate::ptr::write_volatile`] for safety conditions.
 #[rustc_intrinsic]
 #[rustc_nounwind]
 pub const unsafe fn volatile_store<T>(dst: *mut T, val: T);
@@ -1270,6 +1269,10 @@ pub const unsafe fn volatile_store<T>(dst: *mut T, val: T);
 /// The pointer is not required to be aligned.
 ///
 /// This intrinsic does not have a stable counterpart.
+///
+/// # Safety
+/// See [`crate::ptr::read_volatile`] for safety conditions,
+/// but note that `src` does not need to be aligned.
 #[rustc_intrinsic]
 #[rustc_nounwind]
 #[rustc_diagnostic_item = "intrinsics_unaligned_volatile_load"]
@@ -1278,6 +1281,10 @@ pub unsafe fn unaligned_volatile_load<T>(src: *const T) -> T;
 /// The pointer is not required to be aligned.
 ///
 /// This intrinsic does not have a stable counterpart.
+///
+/// # Safety
+/// See [`crate::ptr::write_volatile`] for safety conditions,
+/// but note that `dst` does not need to be aligned.
 #[rustc_intrinsic]
 #[rustc_nounwind]
 #[rustc_diagnostic_item = "intrinsics_unaligned_volatile_store"]
@@ -1503,6 +1510,54 @@ intrinsic_dispatch_on_type! {
     f128 => { libm::fmaf128(a, b, c) }
 }
 
+intrinsic_dispatch_on_type! {
+    /// Calculates `x * 2.0^exp` efficiently.
+    ///
+    /// The public versions of this intrinsic are available on the float primitives via the
+    /// `scalbn` method. For example, [`f32::scalbn`](../../std/primitive.f32.html#method.scalbn).
+    #[rustc_nounwind]
+    #[inline]
+    #[rustc_intrinsic]
+    // The fallback bodies call into `libm`, which is not available at compile time. This is fine
+    // because const-eval implements this intrinsic itself and never runs the fallback body.
+    #[rustc_do_not_const_check]
+    pub const fn scalbn<T: bounds::FloatPrimitive>(x: T, exp: i32) -> T;
+
+    f16 => { libm::scalbnf16(x, exp) }
+    f32 => { libm::scalbnf(x, exp) }
+    f64 => { libm::scalbn(x, exp) }
+    f128 => { libm::scalbnf128(x, exp) }
+}
+
+intrinsic_dispatch_on_type! {
+    /// Extracts the unbiased exponent of the input value, ignoring the sign.
+    ///
+    /// When the input is an infinity, the result is [`i32::MAX`].
+    /// The intrinsic may not be called on a zero or NaN.
+    ///
+    /// The public versions of this intrinsic are available on the float primitives via the
+    /// `ilogb` method. For example, [`f32::ilogb`](../../std/primitive.f32.html#method.ilogb).
+    ///
+    /// # Safety
+    ///
+    /// Behavior is undefined when the input is zero or NaN.
+    #[rustc_nounwind]
+    #[inline]
+    #[rustc_intrinsic]
+    // The fallback bodies call into `libm`, which is not available at compile time. This is fine
+    // because const-eval implements this intrinsic itself and never runs the fallback body.
+    // libm requirements ensure the correct result for infinities.
+    // libm implementations differ on zero and NaN, but the intrinsic may not be called for such
+    // inputs anyway.
+    #[rustc_do_not_const_check]
+    pub const unsafe fn ilogb<T: bounds::FloatPrimitive>(x: T) -> i32;
+
+    f16 => { libm::ilogbf16(x) }
+    f32 => { libm::ilogbf(x) }
+    f64 => { libm::ilogb(x) }
+    f128 => { libm::ilogbf128(x) }
+}
+
 /// Returns `a * b + c`, non-deterministically executing either a fused multiply-add or two
 /// operations with rounding of the intermediate result.
 ///
@@ -1634,6 +1689,10 @@ intrinsic_dispatch_on_type! {
 /// This intrinsic does not have a stable counterpart.
 #[rustc_intrinsic]
 #[rustc_nounwind]
+#[deprecated(
+    since = "CURRENT_RUSTC_VERSION",
+    note = "will be removed; use stable `algebraic_add` instead"
+)]
 pub unsafe fn fadd_fast<T: bounds::FloatPrimitive>(a: T, b: T) -> T;
 
 /// Float subtraction that allows optimizations based on algebraic rules.
@@ -1642,6 +1701,10 @@ pub unsafe fn fadd_fast<T: bounds::FloatPrimitive>(a: T, b: T) -> T;
 /// This intrinsic does not have a stable counterpart.
 #[rustc_intrinsic]
 #[rustc_nounwind]
+#[deprecated(
+    since = "CURRENT_RUSTC_VERSION",
+    note = "will be removed; use stable `algebraic_sub` instead"
+)]
 pub unsafe fn fsub_fast<T: bounds::FloatPrimitive>(a: T, b: T) -> T;
 
 /// Float multiplication that allows optimizations based on algebraic rules.
@@ -1650,6 +1713,10 @@ pub unsafe fn fsub_fast<T: bounds::FloatPrimitive>(a: T, b: T) -> T;
 /// This intrinsic does not have a stable counterpart.
 #[rustc_intrinsic]
 #[rustc_nounwind]
+#[deprecated(
+    since = "CURRENT_RUSTC_VERSION",
+    note = "will be removed; use stable `algebraic_mul` instead"
+)]
 pub unsafe fn fmul_fast<T: bounds::FloatPrimitive>(a: T, b: T) -> T;
 
 /// Float division that allows optimizations based on algebraic rules.
@@ -1658,6 +1725,10 @@ pub unsafe fn fmul_fast<T: bounds::FloatPrimitive>(a: T, b: T) -> T;
 /// This intrinsic does not have a stable counterpart.
 #[rustc_intrinsic]
 #[rustc_nounwind]
+#[deprecated(
+    since = "CURRENT_RUSTC_VERSION",
+    note = "will be removed; use stable `algebraic_div` instead"
+)]
 pub unsafe fn fdiv_fast<T: bounds::FloatPrimitive>(a: T, b: T) -> T;
 
 /// Float remainder that allows optimizations based on algebraic rules.
@@ -1666,6 +1737,10 @@ pub unsafe fn fdiv_fast<T: bounds::FloatPrimitive>(a: T, b: T) -> T;
 /// This intrinsic does not have a stable counterpart.
 #[rustc_intrinsic]
 #[rustc_nounwind]
+#[deprecated(
+    since = "CURRENT_RUSTC_VERSION",
+    note = "will be removed; use stable `algebraic_rem` instead"
+)]
 pub unsafe fn frem_fast<T: bounds::FloatPrimitive>(a: T, b: T) -> T;
 
 /// Converts with LLVM’s fptoui/fptosi, which may return undef for values out of range
@@ -1804,7 +1879,7 @@ pub const fn ctlz<T: Copy>(x: T) -> u32;
 /// Like `ctlz`, but extra-unsafe as it returns `undef` when
 /// given an `x` with value `0`.
 ///
-/// This intrinsic does not have a stable counterpart.
+/// The public version of this intrinsic is available via [`core::num::NonZero::leading_zeros`].
 ///
 /// # Examples
 ///
@@ -1867,7 +1942,7 @@ pub const fn cttz<T: Copy>(x: T) -> u32;
 /// Like `cttz`, but extra-unsafe as it returns `undef` when
 /// given an `x` with value `0`.
 ///
-/// This intrinsic does not have a stable counterpart.
+/// The public version of this intrinsic is available via [`core::num::NonZero::trailing_zeros`].
 ///
 /// # Examples
 ///
@@ -2023,7 +2098,8 @@ pub const fn carrying_mul_add<T: [const] fallback::CarryingMulAdd<Unsigned = U>,
 /// Performs an exact division, resulting in undefined behavior where
 /// `x % y != 0` or `y == 0` or `x == T::MIN && y == -1`
 ///
-/// This intrinsic does not have a stable counterpart.
+/// The public version of this intrinsic is `unchecked_div_exact`. For example,
+/// [`u32::unchecked_div_exact`]
 #[rustc_intrinsic_const_stable_indirect]
 #[rustc_nounwind]
 #[rustc_intrinsic]
@@ -2396,6 +2472,7 @@ pub const fn ptr_guaranteed_cmp<T>(ptr: *const T, other: *const T) -> u8 {
 /// which is UB if any of their inputs are `undef`.)
 #[rustc_nounwind]
 #[rustc_intrinsic]
+#[lang = "raw_eq"]
 pub const unsafe fn raw_eq<T>(a: &T, b: &T) -> bool;
 
 /// Lexicographically compare `[left, left + bytes)` and `[right, right + bytes)`
@@ -2415,6 +2492,7 @@ pub const unsafe fn raw_eq<T>(a: &T, b: &T) -> bool;
 #[rustc_nounwind]
 #[rustc_intrinsic]
 #[rustc_const_unstable(feature = "const_cmp", issue = "143800")]
+#[lang = "compare_bytes"]
 pub const unsafe fn compare_bytes(left: *const u8, right: *const u8, bytes: usize) -> i32;
 
 /// See documentation of [`std::hint::black_box`] for details.
@@ -2697,7 +2775,54 @@ pub const fn ub_checks() -> bool {
 #[inline(always)]
 #[rustc_intrinsic]
 pub const fn overflow_checks() -> bool {
-    cfg!(debug_assertions)
+    cfg!(overflow_checks)
+}
+
+/// Creates a fresh abstract allocation as a child of the allocation `ptr` points to.
+/// The returned pointer has the same address as `ptr`, but its provenance
+/// belongs to the fresh allocation. The new allocation is uninitialized,
+/// except if `zeroed` is set in which case it will be filled with zeros.
+/// The equivalent region of memory in the parent allocation may not be accessed
+/// for as long as the abstract allocation exists.
+///
+/// # Safety
+/// The caller must ensure that:
+///
+/// - The `ptr` argument has to be a pointer to some live allocation.
+/// - It must be dereferenceable for `size` bytes and aligned to `align`.
+/// - The `size` argument has to be non-zero.
+/// - The `align` argument must be a power of two.
+/// - If `zeroed` is true, the memory `ptr` points to must be zeroed.
+#[rustc_intrinsic]
+pub const unsafe fn abstract_allocator_child_alloc(
+    ptr: *mut u8,
+    size: usize,
+    align: usize,
+    zeroed: bool,
+) -> *mut u8 {
+    // Miri overrides this function. Runtime code just returns the `ptr` argument for now.
+    ptr
+}
+/// Destroys an abstract child allocation. The returned pointer has the same
+/// address as `ptr`, but its provenance is that of the parent allocation that the
+/// abstract allocation points to. This makes the underlying
+/// memory in the parent allocation accessible again. The bytes that used
+/// to be covered by the custom allocation are now all uninitialized.
+/// Future accesses with the child allocation's provenance are UB.
+///
+/// # Safety
+/// The caller must ensure that:
+///
+/// - The `ptr` argument is a pointer to some live allocation, created by `abstract_allocator_child_alloc`.
+/// - The `size` and `align` match those passed to `abstract_allocator_child_alloc`.
+#[rustc_intrinsic]
+pub const unsafe fn abstract_allocator_child_dealloc(
+    ptr: *mut u8,
+    size: usize,
+    align: usize,
+) -> *mut u8 {
+    // Miri overrides this function. Runtime code just returns the `ptr` argument for now.
+    ptr
 }
 
 /// Allocates a block of memory at compile time.
@@ -2951,35 +3076,6 @@ pub const unsafe fn align_of_val<T: ?Sized>(ptr: *const T) -> usize;
 #[rustc_intrinsic]
 #[rustc_comptime]
 pub fn type_name<T: ?Sized>() -> &'static str;
-
-/// Gets the actual field `TypeId` of the [`FieldRepresentingType`]'s `TypeId`.
-///
-/// The more user-friendly version of this intrinsic is [`core::mem::type_info::FieldId::type_id`].
-///
-/// [`FieldRepresentingType`]: crate::field::FieldRepresentingType
-#[rustc_intrinsic]
-#[rustc_comptime]
-pub fn field_representing_type_actual_type_id(
-    _frt_type_id: crate::any::TypeId,
-) -> crate::any::TypeId;
-
-/// Gets the name of the field represented by the [`FieldRepresentingType`]'s `TypeId`.
-///
-/// The more user-friendly version of this intrinsic is [`core::mem::type_info::FieldId::name`].
-///
-/// [`FieldRepresentingType`]: crate::field::FieldRepresentingType
-#[rustc_intrinsic]
-#[rustc_comptime]
-pub fn field_representing_type_name(_frt_type_id: crate::any::TypeId) -> &'static str;
-
-/// Gets the name of the field represented by the [`FieldRepresentingType`]'s `TypeId`.
-///
-/// The more user-friendly version of this intrinsic is [`core::mem::type_info::FieldId::name`].
-///
-/// [`FieldRepresentingType`]: crate::field::FieldRepresentingType
-#[rustc_intrinsic]
-#[rustc_comptime]
-pub fn field_representing_type_offset(_frt_type_id: crate::any::TypeId) -> usize;
 
 /// Lowers in MIR to `Rvalue::Aggregate` with `AggregateKind::RawPtr`.
 ///

@@ -225,8 +225,8 @@ use rustc_middle::query::TyCtxtAt;
 use rustc_middle::ty::adjustment::{CustomCoerceUnsized, PointerCoercion};
 use rustc_middle::ty::layout::ValidityRequirement;
 use rustc_middle::ty::{
-    self, GenericArgs, GenericParamDefKind, Instance, InstanceKind, ShimKind, Ty, TyCtxt,
-    TypeFoldable, TypeVisitable, TypeVisitableExt, TypeVisitor, Unnormalized, VtblEntry,
+    self, GenericArgs, GenericParamDefKind, Instance, InstanceKind, Intrinsic, ShimKind, Ty,
+    TyCtxt, TypeFoldable, TypeVisitable, TypeVisitableExt, TypeVisitor, Unnormalized, VtblEntry,
 };
 use rustc_middle::util::Providers;
 use rustc_session::config::{DebugInfo, EntryFnType, Offload};
@@ -786,7 +786,7 @@ impl<'a, 'tcx> MirVisitor<'tcx> for MirUsedCollector<'a, 'tcx> {
                 // *Before* monomorphizing, record that we already handled this mention.
                 self.used_mentioned_items.insert(MentionedItem::Closure(source_ty));
                 let source_ty = self.monomorphize(source_ty);
-                if let ty::Closure(def_id, args) = *source_ty.kind() {
+                if let ty::Closure(def_id, args) = source_ty.kind() {
                     let instance =
                         Instance::resolve_closure(self.tcx, def_id, args, ty::ClosureKind::FnOnce);
                     if self.tcx.should_codegen_locally(instance) {
@@ -845,7 +845,7 @@ impl<'a, 'tcx> MirVisitor<'tcx> for MirUsedCollector<'a, 'tcx> {
                 // post-mono MIR optimizations, which we don't yet have.
                 let force_indirect_call =
                     if matches!(terminator.kind, mir::TerminatorKind::TailCall { .. })
-                        && let &ty::FnDef(def_id, args) = callee_ty.kind()
+                        && let ty::FnDef(def_id, args) = callee_ty.kind()
                         && let instance = ty::Instance::expect_resolve(
                             self.tcx,
                             ty::TypingEnv::fully_monomorphized(),
@@ -868,8 +868,8 @@ impl<'a, 'tcx> MirVisitor<'tcx> for MirUsedCollector<'a, 'tcx> {
                     &mut self.used_items,
                 );
 
-                if let ty::FnDef(def_id, _) = *callee_ty.kind()
-                    && self.tcx.is_intrinsic(def_id, rustc_span::sym::offload)
+                if let ty::FnDef(def_id, _) = callee_ty.kind()
+                    && self.tcx.is_rustc_intrinsic(def_id, rustc_span::sym::offload)
                     && let Some(kernel) = args.first()
                 {
                     let kernel_ty = kernel.node.ty(self.body, self.tcx);
@@ -967,7 +967,7 @@ fn visit_fn_use<'tcx>(
     source: Span,
     output: &mut MonoItems<'tcx>,
 ) {
-    if let ty::FnDef(def_id, args) = *ty.kind() {
+    if let ty::FnDef(def_id, args) = ty.kind() {
         let args = args.no_bound_vars().unwrap();
         let instance = if is_direct_call {
             ty::Instance::expect_resolve(
@@ -1004,7 +1004,14 @@ fn visit_instance_use<'tcx>(
         return;
     }
     if let Some(intrinsic) = tcx.intrinsic(instance.def_id()) {
-        if let Some(_requirement) = ValidityRequirement::from_intrinsic(intrinsic.name) {
+        let intrinsic_is_replaced = if let Intrinsic::Rustc(name) = intrinsic.name {
+            tcx.sess.replaced_rustc_intrinsics.contains(&name)
+        } else {
+            false
+        };
+        if let Intrinsic::Rustc(name) = intrinsic.name
+            && let Some(_requirement) = ValidityRequirement::from_rustc_intrinsic(name)
+        {
             // The intrinsics assert_inhabited, assert_zero_valid, and assert_mem_uninitialized_valid will
             // be lowered in codegen to nothing or a call to panic_nounwind. So if we encounter any
             // of those intrinsics, we need to include a mono item for panic_nounwind, else we may try to
@@ -1015,8 +1022,7 @@ fn visit_instance_use<'tcx>(
                 output.push(create_fn_mono_item(tcx, panic_instance, source));
             }
         } else if !intrinsic.must_be_overridden
-            && (tcx.sess.opts.unstable_opts.force_intrinsic_fallback
-                || !tcx.sess.replaced_intrinsics.contains(&intrinsic.name))
+            && (tcx.sess.opts.unstable_opts.force_intrinsic_fallback || !intrinsic_is_replaced)
         {
             // Codegen the fallback body of intrinsics with fallback bodies.
             // We have to skip this otherwise as there's no body to codegen.
@@ -1066,6 +1072,8 @@ fn visit_instance_use<'tcx>(
         | ty::InstanceKind::Shim(ty::ShimKind::FnPtr(..))
         | ty::InstanceKind::Shim(ty::ShimKind::Clone(..))
         | ty::InstanceKind::Shim(ty::ShimKind::FnAddrAsPtr(..))
+        | ty::InstanceKind::Shim(ty::ShimKind::FnStaticInstance(..))
+        | ty::InstanceKind::Shim(ty::ShimKind::FnStaticAsPtr(..))
         | ty::InstanceKind::Shim(ty::ShimKind::FnPtrFromPtr(..)) => {
             output.push(create_fn_mono_item(tcx, instance, source));
         }
@@ -1171,12 +1179,12 @@ fn find_tails_for_unsizing<'tcx>(
     debug_assert!(!target_ty.has_param(), "{target_ty} should be fully monomorphic");
 
     match (source_ty.kind(), target_ty.kind()) {
-        (&ty::Pat(source, _), &ty::Pat(target, _)) => find_tails_for_unsizing(tcx, source, target),
+        (ty::Pat(source, _), ty::Pat(target, _)) => find_tails_for_unsizing(tcx, source, target),
         (
-            &ty::Ref(_, source_pointee, _),
-            &ty::Ref(_, target_pointee, _) | &ty::RawPtr(target_pointee, _),
+            ty::Ref(_, source_pointee, _),
+            ty::Ref(_, target_pointee, _) | ty::RawPtr(target_pointee, _),
         )
-        | (&ty::RawPtr(source_pointee, _), &ty::RawPtr(target_pointee, _)) => {
+        | (ty::RawPtr(source_pointee, _), ty::RawPtr(target_pointee, _)) => {
             tcx.struct_lockstep_tails_for_codegen(source_pointee, target_pointee, typing_env)
         }
 
@@ -1189,7 +1197,7 @@ fn find_tails_for_unsizing<'tcx>(
             tcx.struct_lockstep_tails_for_codegen(source_boxed, target_boxed, typing_env)
         }
 
-        (&ty::Adt(source_adt_def, source_args), &ty::Adt(target_adt_def, target_args)) => {
+        (ty::Adt(source_adt_def, source_args), ty::Adt(target_adt_def, target_args)) => {
             assert_eq!(source_adt_def, target_adt_def);
             let CustomCoerceUnsized::Struct(coerce_index) =
                 match crate::custom_coerce_unsize_info(tcx, source_ty, target_ty) {
@@ -1253,7 +1261,7 @@ fn create_mono_items_for_vtable_methods<'tcx>(
         assert!(!trait_ref.has_escaping_bound_vars());
 
         // Walk all methods of the trait, including those of its supertraits
-        let entries = tcx.vtable_entries(trait_ref);
+        let entries = tcx.vtable_entries(trait_ref).unwrap_or_else(|guar| guar.raise_fatal());
         debug!(?entries);
         let methods = entries
             .iter()
@@ -1416,7 +1424,7 @@ fn visit_mentioned_item<'tcx>(
 ) {
     match *item {
         MentionedItem::Fn(ty) => {
-            if let ty::FnDef(def_id, args) = *ty.kind() {
+            if let ty::FnDef(def_id, args) = ty.kind() {
                 let args = args.no_bound_vars().unwrap();
                 let instance = Instance::expect_resolve(
                     tcx,
@@ -1446,7 +1454,7 @@ fn visit_mentioned_item<'tcx>(
             }
         }
         MentionedItem::Closure(source_ty) => {
-            if let ty::Closure(def_id, args) = *source_ty.kind() {
+            if let ty::Closure(def_id, args) = source_ty.kind() {
                 let instance =
                     Instance::resolve_closure(tcx, def_id, args, ty::ClosureKind::FnOnce);
                 if tcx.should_codegen_locally(instance) {
@@ -1500,7 +1508,7 @@ fn collect_roots(tcx: TyCtxt<'_>, mode: MonoItemCollectionStrategy) -> Vec<MonoI
         match crate::offload::manifest::read_manifest(std::path::Path::new(manifest_path), tcx) {
             Ok(instances) => {
                 for instance in instances {
-                    if instance.def_id().is_local() {
+                    if tcx.should_codegen_locally(instance) {
                         roots.push(dummy_spanned(MonoItem::Fn(instance)));
                     }
                 }
@@ -1694,7 +1702,7 @@ impl<'v> RootCollector<'_, 'v> {
             DefKind::Closure => {
                 // for 'pub async fn foo(..)' also trying to monomorphize foo::{closure}
                 let is_pub_fn_coroutine =
-                    match *self.tcx.type_of(def_id).instantiate_identity().skip_norm_wip().kind() {
+                    match self.tcx.type_of(def_id).instantiate_identity().skip_norm_wip().kind() {
                         ty::Coroutine(cor_id, _args) => {
                             let tcx = self.tcx;
                             let parent_id = tcx.parent(cor_id);
@@ -1711,7 +1719,7 @@ impl<'v> RootCollector<'_, 'v> {
                         .generics_of(self.tcx.typeck_root_def_id_local(def_id))
                         .requires_monomorphization(self.tcx)
                 {
-                    let instance = match *self
+                    let instance = match self
                         .tcx
                         .type_of(def_id)
                         .instantiate_identity()
@@ -1756,6 +1764,10 @@ impl<'v> RootCollector<'_, 'v> {
                         }
                         _ => true,
                     }
+                    // Bodyless intrinsics can't be codegenned, so we need to prevent collecting
+                    // them even with link-dead-code. Lazy mode prevents them by them not showing
+                    // up in `is_reachable_non_generic`.
+                    && !self.tcx.is_intrinsic_that_must_be_overridden(def_id)
                 }
                 MonoItemCollectionStrategy::Lazy => {
                     self.entry_fn.and_then(|(id, _)| id.as_local()) == Some(def_id)

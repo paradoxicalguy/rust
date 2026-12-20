@@ -2,10 +2,9 @@ use std::iter;
 
 use rustc_ast::token::Delimiter;
 use rustc_ast::tokenstream::TokenStream;
-use rustc_ast::util::literal;
 use rustc_ast::{
     self as ast, AnonConst, AttrItem, AttrVec, BlockCheckMode, Expr, LocalKind, MatchKind, PatKind,
-    Path, UnOp, attr, token, tokenstream,
+    Path, UnOp, attr, literal, token, tokenstream,
 };
 use rustc_span::{DUMMY_SP, Ident, Span, Spanned, Symbol, kw, sym};
 use thin_vec::{ThinVec, thin_vec};
@@ -623,6 +622,21 @@ impl<'a> ExtCtxt<'a> {
 
     pub fn param(&self, span: Span, name: Symbol, ty: Box<ast::Ty>) -> ast::Param {
         let pat = Box::new(self.pat_name(span, name));
+        ast::Param {
+            attrs: AttrVec::default(),
+            id: ast::DUMMY_NODE_ID,
+            pat,
+            span,
+            ty,
+            is_placeholder: false,
+            has_const_keyword: false,
+        }
+    }
+
+    pub fn param_self_ref(&self, span: Span) -> ast::Param {
+        let infer_ty = self.ty(span, ast::TyKind::ImplicitSelf);
+        let ty = self.ty_ref(span, infer_ty, None, ast::Mutability::Not);
+        let pat = Box::new(self.pat_name(span, kw::SelfLower));
         ast::Param {
             attrs: AttrVec::default(),
             id: ast::DUMMY_NODE_ID,
