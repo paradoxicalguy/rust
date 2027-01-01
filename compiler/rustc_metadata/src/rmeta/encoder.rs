@@ -569,7 +569,10 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
 
     fn encode_source_map(
         &mut self,
-    ) -> LazyTable<u32, u32, Option<LazyValue<rustc_span::SourceFile>>> {
+    ) -> (
+        LazyTable<u32, u32, Option<LazyValue<rustc_span::SourceFile>>>,
+        Option<LazyTable<u32, u32, Option<LazyArray<u8>>>>,
+    ) {
         let source_map = self.tcx.sess.source_map();
         let all_source_files = source_map.files();
 
@@ -634,7 +637,36 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
             adapted.set_some(on_disk_index, self.lazy(adapted_source_file));
         }
 
-        adapted.encode(&mut self.opaque)
+        let map = adapted.encode(&mut self.opaque);
+        if !self.tcx.sess.opts.unstable_opts.embed_source_in_metadata {
+            return (map, None);
+        }
+
+        let mut frames = TableBuilder::<u32, u32, Option<LazyArray<u8>>>::default();
+        for (idx, &file_index) in required_source_files.iter().enumerate() {
+            let file = &all_source_files[file_index];
+            if !matches!(&file.name, FileName::Real(_)) {
+                continue;
+            }
+            let storage;
+            let frame: &[u8] = if let Some(src) = &file.src {
+                storage = rustc_span::embedded_source::compress(file, src);
+                &storage
+            } else if let Some(data) = &file.embedded_source {
+                // Proc macros may re-export imported spans. Copy their original frames
+                // independently of whether this session ever requested a snippet.
+                data
+            } else {
+                continue;
+            };
+            let pos = NonZero::new(self.position()).unwrap();
+            self.emit_raw_bytes(frame);
+            frames.set_some(
+                u32::try_from(idx).unwrap(),
+                LazyArray::from_position_and_num_elems(pos, frame.len()),
+            );
+        }
+        (map, Some(frames.encode(&mut self.opaque)))
     }
 
     fn encode_crate_root(&mut self) -> (LazyValue<CrateRoot>, LazyValue<CrateRootUnhashed>) {
@@ -766,7 +798,7 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
 
         // Encode source_map. This needs to be done last, because encoding `Span`s tells us which
         // `SourceFiles` we actually need to encode.
-        let source_map = stat!("source-map", || self.encode_source_map());
+        let (source_map, source_frames) = stat!("source-map", || self.encode_source_map());
         let target_modifiers = stat!("target-modifiers", || self.encode_target_modifiers());
         let denied_partial_mitigations = stat!("denied-partial-mitigations", || self
             .encode_enabled_denied_partial_mitigations());
@@ -813,6 +845,7 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
                 native_libraries,
                 foreign_modules,
                 source_map,
+                source_frames,
                 target_modifiers,
                 denied_partial_mitigations,
                 traits,

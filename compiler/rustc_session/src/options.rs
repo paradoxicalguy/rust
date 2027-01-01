@@ -2551,6 +2551,8 @@ options! {
         "embed metadata in rlibs and dylibs (default: yes)"),
     embed_source: bool = (false, parse_bool, [TRACKED],
         "embed source text in DWARF debug sections (default: no)"),
+    embed_source_in_metadata: bool = (false, parse_bool, [TRACKED],
+        "embed compressed source files in crate metadata for downstream diagnostics (default: no)"),
     emit_stack_sizes: bool = (false, parse_bool, [UNTRACKED],
         "emit a section containing stack size metadata (default: no)"),
     enforce_type_length_limit: bool = (false, parse_bool, [TRACKED],

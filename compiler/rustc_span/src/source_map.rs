@@ -399,12 +399,14 @@ impl SourceMap {
         multibyte_chars: Vec<MultiByteChar>,
         normalized_pos: Vec<NormalizedPos>,
         metadata_index: u32,
+        embedded_source: Option<rustc_data_structures::owned_slice::OwnedSlice>,
     ) -> Arc<SourceFile> {
         let normalized_source_len = RelativeBytePos::from_u32(normalized_source_len);
 
         let source_file = SourceFile {
             name: filename,
             src: None,
+            embedded_source,
             src_hash,
             checksum_hash,
             external_src: FreezeLock::new(ExternalSource::Foreign {

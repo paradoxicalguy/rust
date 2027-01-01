@@ -249,6 +249,7 @@ fn t10() {
         multibyte_chars,
         normalized_pos,
         0,
+        None,
     );
 
     assert!(

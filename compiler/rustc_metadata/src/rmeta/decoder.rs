@@ -1922,6 +1922,14 @@ impl CrateMetadata {
                     &mut name,
                 );
 
+                // Keep a view of this file's frame in the existing metadata mapping.
+                // Importing a span does not decompress the file.
+                let embedded_source = self.root.source_frames
+                    .and_then(|table| table.get(self, source_file_index))
+                    .map(|frame| {
+                        let start = frame.position.get();
+                        self.blob.0.clone().slice(|bytes| &bytes[start..][..frame.num_elems])
+                    });
                 let local_version = tcx.sess.source_map().new_imported_source_file(
                     name,
                     src_hash,
@@ -1934,6 +1942,7 @@ impl CrateMetadata {
                     multibyte_chars,
                     normalized_pos,
                     source_file_index,
+                    embedded_source,
                 );
                 debug!(
                     "CrateMetaData::imported_source_files alloc \

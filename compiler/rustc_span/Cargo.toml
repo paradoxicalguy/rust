@@ -21,4 +21,5 @@ sha1 = "0.10.0"
 sha2 = "0.10.1"
 tracing = "0.1"
 unicode-width = "0.2.2"
+zstd = { version = "0.13.3", default-features = false }
 # tidy-alphabetical-end

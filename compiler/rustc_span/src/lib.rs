@@ -43,6 +43,7 @@ use tracing::debug;
 pub use unicode_width::UNICODE_VERSION;
 
 mod caching_source_map_view;
+pub mod embedded_source;
 pub mod source_map;
 use source_map::{SourceMap, SourceMapInputs};
 
@@ -1985,6 +1986,8 @@ pub struct SourceFile {
     pub name: FileName,
     /// The complete source code.
     pub src: Option<Arc<String>>,
+    /// Optional, unmodified zstd frame from the defining crate. Retained for re-export.
+    pub embedded_source: Option<rustc_data_structures::owned_slice::OwnedSlice>,
     /// The source code's hash.
     pub src_hash: SourceFileHash,
     /// Used to enable cargo to use checksums to check if a crate is fresh rather
@@ -2019,6 +2022,7 @@ impl Clone for SourceFile {
         Self {
             name: self.name.clone(),
             src: self.src.clone(),
+            embedded_source: self.embedded_source.clone(),
             src_hash: self.src_hash,
             checksum_hash: self.checksum_hash,
             external_src: self.external_src.clone(),
@@ -2140,6 +2144,7 @@ impl<D: SpanDecoder> Decodable<D> for SourceFile {
             normalized_source_len,
             unnormalized_source_len,
             src: None,
+            embedded_source: None,
             src_hash,
             checksum_hash,
             // Unused - the metadata decoder will construct
@@ -2245,6 +2250,7 @@ impl SourceFile {
         Ok(SourceFile {
             name,
             src: Some(Arc::new(src)),
+            embedded_source: None,
             src_hash,
             checksum_hash,
             external_src: FreezeLock::frozen(ExternalSource::Unneeded),
@@ -2348,7 +2354,11 @@ impl SourceFile {
         F: FnOnce() -> Option<String>,
     {
         if !self.external_src.is_frozen() {
-            let src = get_src();
+            let src = if let Some(frame) = &self.embedded_source {
+                embedded_source::inflate(frame, self.unnormalized_source_len as usize)
+            } else {
+                get_src()
+            };
             let src = src.and_then(|mut src| {
                 // The src_hash needs to be computed on the pre-normalized src.
                 self.src_hash.matches(&src).then(|| {

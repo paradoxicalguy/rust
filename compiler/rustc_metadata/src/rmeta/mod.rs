@@ -70,7 +70,8 @@ pub(crate) fn rustc_version(cfg_version: &'static str) -> String {
 /// Metadata encoding version.
 /// N.B., increment this if you change the format of metadata such that
 /// the rustc version can't be found to compare with `rustc_version()`.
-const METADATA_VERSION: u8 = 12;
+// Keep the experimental format distinct from stock 1.101 metadata.
+const METADATA_VERSION: u8 = 212;
 
 /// Metadata header which includes `METADATA_VERSION`.
 ///
@@ -320,6 +321,8 @@ pub(crate) struct CrateRoot {
     def_path_hash_map: LazyValue<DefPathHashMapRef<'static>>,
 
     source_map: LazyTable<u32, u32, Option<LazyValue<rustc_span::SourceFile>>>,
+    // Indexed by the same file number as source_map. Absent unless source embedding is enabled.
+    source_frames: Option<LazyTable<u32, u32, Option<LazyArray<u8>>>>,
     target_modifiers: LazyArray<TargetModifier>,
     denied_partial_mitigations: LazyArray<DeniedPartialMitigation>,
 
